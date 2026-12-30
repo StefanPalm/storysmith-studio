@@ -1,8 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { check, rehearse } from "./skills/story-architecture/scripts/check.mjs";
+import {
+  check,
+  rehearse,
+  checkShortFilm,
+} from "./skills/story-architecture/scripts/check.mjs";
 import { auditCoherence } from "./skills/story-architecture/scripts/check-coherence.mjs";
+import {
+  parseArgs as parseRenderCanvasArgs,
+  selectSheetTimestamps,
+  buildFfmpegArgs,
+  renderContactSheetHtml,
+} from "./production/kit/render-canvas.mjs";
 import { execFileSync } from "node:child_process";
 const read = (path) => fs.readFileSync(path, "utf8");
 const sample = () => JSON.parse(read("launch/calls/story.json"));
@@ -540,4 +550,226 @@ test("preflight doctor emits valid JSON capability tier report with zero depende
       },
     );
   });
+});
+
+test("short-film check preset validates word budget, deliberate pauses, and zero slide chrome", (t) => {
+  const root = fs.mkdtempSync(join(tmpdir(), "storysmith-shortfilm-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const makeShortFilm = (beats, targetSeconds = 75) => ({
+    version: 1,
+    approved: false,
+    title: "The quiet threshold",
+    audience: "Product and engineering leads",
+    before: "Faster shipping always means more alerts.",
+    after: "One deliberate handoff check cuts repeat incidents.",
+    resistance: "We cannot add another review gate.",
+    success: "Teams adopt the sixty-second pre-deploy check.",
+    targetSeconds,
+    choice: "film",
+    reason: "Open inside the single visual world and pause before the turn.",
+    routes: [
+      {
+        id: "film",
+        opening: "Start with the silent signal board.",
+        turn: "Pause, then reveal the single root trigger.",
+        close: "Return to the quiet board at rest.",
+        tradeoff: "Leaves architecture details for live follow-up.",
+      },
+    ],
+    sources: [
+      {
+        id: "log1",
+        locator: "Quarterly incident summary",
+        evidence: "Sixty-two percent of repeat pages traced to one missing handoff check.",
+        limit: "Covers primary service tier only.",
+      },
+    ],
+    open: ["Confirm closing callback timing with narration."],
+    beats,
+  });
+
+  // 1. Clean Short Film Mode fixture (~115 words, deliberate pause at turn and close, zero slide chrome)
+  const cleanFilm = makeShortFilm([
+    {
+      id: "open",
+      chapter: "Opening",
+      cue: "Quiet board starts pulsing",
+      spoken:
+        "Every Tuesday morning at nine, the operations board looks calm until a single amber ring begins to pulse across the dark glass. Within three minutes, four engineers drop deep work to trace a page that nobody remembers shipping.",
+      visual: "Single dark obsidian field with one slowly breathing amber ring.",
+      delivery: "Calm and measured.",
+      effect: "Draw the viewer into the continuous visual world.",
+      pause: 0.4,
+      sources: [],
+      dependsOn: [],
+    },
+    {
+      id: "turn",
+      chapter: "The turn",
+      cue: "Hold before revealing the handoff gap",
+      spoken:
+        "For months we blamed deployment speed and added thicker dashboards to watch the noise. Then we traced sixty-two percent of repeat pages back to one sixty-second handoff step that was silently skipped during shift changes.",
+      visual: "Amber rings dissolve into one crisp horizontal seam splitting open at the handoff line.",
+      delivery: "Drop pace before naming the handoff step.",
+      effect: "Land the central reveal after silence.",
+      pause: 1.1,
+      sources: ["log1"],
+      dependsOn: ["open"],
+    },
+    {
+      id: "close",
+      chapter: "Callback",
+      cue: "Board settles back to calm",
+      spoken:
+        "One shared check before handoff closed the seam without slowing a single release. Now Tuesday mornings stay quiet.",
+      visual: "The seam closes cleanly and the single obsidian ring returns to steady stillness.",
+      delivery: "Warm and unhurried.",
+      effect: "Resolve with an opening-frame visual callback.",
+      pause: 1.2,
+      sources: ["log1"],
+      dependsOn: ["turn"],
+    },
+  ]);
+
+  const cleanResult = checkShortFilm(cleanFilm);
+  assert.equal(cleanResult.ok, true);
+  assert.equal(cleanResult.errorCount, 0);
+  assert.equal(cleanResult.warningCount, 0);
+  assert(cleanResult.wordCount >= 90 && cleanResult.wordCount <= 170);
+
+  const cleanPath = join(root, "clean.json");
+  fs.writeFileSync(cleanPath, JSON.stringify(cleanFilm));
+  const cliOut = execFileSync(
+    process.execPath,
+    ["skills/story-architecture/scripts/check.mjs", cleanPath, "--mode", "short-film"],
+    { encoding: "utf8" },
+  );
+  assert(cliOut.includes("Structure valid."));
+  assert(cliOut.includes("[PASS] The quiet threshold"));
+
+  // 2. Overloaded (>185 words), missing deliberate pause (<0.8s), and slide chrome tokens fail
+  const longBeatText = Array(195).fill("signal").join(" ") + ".";
+  const badFilm = makeShortFilm([
+    {
+      id: "b1",
+      chapter: "Setup",
+      cue: "Overloaded beat",
+      spoken: longBeatText,
+      visual: "01 / 06 Slide 1: • First metric - second item",
+      delivery: "Rushed.",
+      effect: "Demonstrate violations.",
+      pause: 0.3,
+      sources: [],
+      dependsOn: [],
+    },
+  ]);
+  const badResult = checkShortFilm(badFilm);
+  assert.equal(badResult.ok, false);
+  assert(badResult.findings.some((f) => f.rule === "short-film-word-budget" && f.severity === "error"));
+  assert(badResult.findings.some((f) => f.rule === "short-film-deliberate-pause" && f.severity === "error"));
+  assert(
+    badResult.findings.filter((f) => f.rule === "short-film-slide-chrome" && f.severity === "error").length >= 3,
+  );
+
+  const badPath = join(root, "bad.json");
+  fs.writeFileSync(badPath, JSON.stringify(badFilm));
+  assert.throws(() => {
+    execFileSync(
+      process.execPath,
+      ["skills/story-architecture/scripts/check.mjs", badPath, "--mode", "short-film"],
+      { encoding: "utf8", stdio: "pipe" },
+    );
+  });
+
+  // 3. Warning range (<90 words) passes without --strict, fails with --strict
+  const shortWarnFilm = makeShortFilm([
+    {
+      id: "only",
+      chapter: "Brief",
+      cue: "Very short cut",
+      spoken: "A short calm breath opens the scene and closes it cleanly.",
+      visual: "Single quiet horizon line fading into stillness.",
+      delivery: "Quiet.",
+      effect: "Test low word-count warning.",
+      pause: 1.0,
+      sources: [],
+      dependsOn: [],
+    },
+  ]);
+  const warnRes = checkShortFilm(shortWarnFilm);
+  assert.equal(warnRes.ok, true);
+  assert.equal(warnRes.warningCount, 1);
+  const warnPath = join(root, "warn.json");
+  fs.writeFileSync(warnPath, JSON.stringify(shortWarnFilm));
+  assert.throws(() => {
+    execFileSync(
+      process.execPath,
+      ["skills/story-architecture/scripts/check.mjs", warnPath, "--mode", "short-film", "--strict"],
+      { encoding: "utf8", stdio: "pipe" },
+    );
+  });
+});
+
+test("render-canvas CLI help and encoding/sheet helpers enforce Short Film Mode contracts", () => {
+  const helpOut = execFileSync(
+    process.execPath,
+    ["production/kit/render-canvas.mjs", "--help"],
+    { encoding: "utf8" },
+  );
+  assert(helpOut.includes("window.renderFrame(t)"));
+  assert(helpOut.includes("yuv420p"));
+  assert(helpOut.includes("--sheet"));
+
+  const parsed = parseRenderCanvasArgs([
+    "film.html",
+    "--duration",
+    "77",
+    "--fps",
+    "30",
+    "--audio",
+    "mix.wav",
+    "--out",
+    "build/film.mp4",
+    "--sheet",
+    "build/sheet.jpg",
+  ]);
+  assert.equal(parsed.html, "film.html");
+  assert.equal(parsed.duration, 77);
+  assert.equal(parsed.fps, 30);
+  assert.equal(parsed.width, 1920);
+  assert.equal(parsed.height, 1080);
+  assert.equal(parsed.crf, 20);
+  assert.equal(parsed.sheetCount, 12);
+
+  const times = selectSheetTimestamps(77, 12);
+  assert.equal(times.length, 12);
+  assert(times[0] > 0 && times.at(-1) < 77);
+
+  const ff = buildFfmpegArgs({
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    crf: 20,
+    captureMode: "raw",
+    audio: "mix.wav",
+    duration: 77,
+    out: "build/film.mp4",
+  });
+  const joined = ff.join(" ");
+  assert(joined.includes("-vf format=yuv420p"));
+  assert(joined.includes("-color_range tv"));
+  assert(joined.includes("-crf 20"));
+  assert(joined.includes("-c:a aac -ac 2"));
+  assert(!joined.includes("drawtext"));
+
+  const html = renderContactSheetHtml({
+    title: "Quiet Threshold",
+    duration: 77,
+    fps: 30,
+    tiles: [{ label: "0:03.2", frame: 96, dataUrl: "data:image/png;base64,AA==" }],
+  });
+  assert(html.includes("<canvas id=\"sheet\"></canvas>"));
+  assert(html.includes("window.sheetDataUrl"));
+  assert(!html.includes("drawtext"));
 });
