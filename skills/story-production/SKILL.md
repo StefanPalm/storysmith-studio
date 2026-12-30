@@ -9,9 +9,18 @@ Use the approved revision or the version explicitly chosen for production. Ident
 
 Read production/README.md in the StorySmith checkout. Validate the project with story-architecture. Make a beat-to-shot plan keyed by the original beat IDs. Keep this internal unless asked. When a real choice belongs to the speaker, show two or three finished options and recommend one. Do not send a list of questions.
 
+## Two production modes
+
+Never ship one hybrid format as both a live speaker deck and a standalone video. Infer the mode from the speaker’s room and intent without an intake form:
+
+- **Live Presentation Mode** (human speaker in the room): 3–10 minutes, speaker-paced visuals that wait for the human voice, editable `.pptx` plus Presenter View rehearsal notes (`rehearse.md`), and optional rehearsal voice only.
+- **Short Film Mode** (standalone async video): 60–90 seconds (~130–180 spoken words), **zero slide chrome** (no slide numbers, eyebrows, bullet lists or KPI boxes), one continuous visual world with 12–20 timed visual morphs per minute synced to voice timestamps (`timing.json`), deliberate silent breaths before the central reveal and at the close, voice-ducked synthesized sound design (`production/kit/foley.py`), and a mandatory blind-critic 12-frame contact-sheet pass plus at least one repair round before final delivery.
+
 ## Make the picture
 
 For an animated film, read production/kit/README.md and start from the kit, never from an empty scene. If the playback had a storyboard, its look, people, places and framings are your starting point. Keep that look, whatever technique it takes. production/little-step is a complete example. Copy its structure, not its story, room or people. Another technique, such as Blender or drawn scenes, is fine when it serves the story better or the speaker asks for it. If the checkout or its tools are missing, say what is needed before you begin.
+
+In Short Film Mode, keep one continuous visual world with zero slide chrome and choreograph 12–20 visual morphs per minute against exact voice timestamps (`timing.json`), leaving deliberate silent breaths before the central reveal and at the close so picture and sound carry weight.
 
 Work in this order: words and voice timing, a rough version of every shot, staging, acting, light, sound, critics, final render. Look at the whole film at every step. Do not polish a shot whose staging is still wrong.
 
@@ -24,18 +33,18 @@ When a GPU job is appropriate, use a unique session, send only necessary trusted
 
 ## Make the sound
 
-Use the speaker's chosen voice. For external narration send only authorized spoken text and voice direction. Keep takes by beat. Re-time shots, reveals and sound cues to actual speech after any narration change.
+Use the speaker's chosen voice. For external narration send only authorized spoken text and voice direction. Keep takes by beat. In Short Film Mode, synthesize narration first to produce `timing.json`, then re-time shots, reveals and sound cues to actual speech after any narration change.
 
-Build room tone, contact sounds and music in code with production/kit/foley.py. A touch is heard when it is seen. Music stays under the voice and speaks in the pauses.
+Build room tone, contact sounds and music in code with production/kit/foley.py. A touch is heard when it is seen. Duck music and atmosphere cleanly under speech, drop into deliberate silence before the central reveal and let the sound carry the pauses and closing breath.
 
 ## Let fresh critics see it
 
-Run two critic rounds as standard. Add a third for work that really matters to the speaker.
+Run two critic rounds as standard for animated character films (add a third for work that really matters to the speaker). For Short Film Mode, run at least one mandatory blind-critic 12-frame contact-sheet pass plus one full repair round before final delivery.
 
-1. Render the whole film to a new folder with `--strips`. Give a new agent only production/kit/critic.md, that folder, story.json, timing.json and the film's path for closer looks. Use a critic who has not seen the film, the code or earlier reviews.
+1. Render the whole film to a new folder with `--strips` (or a 12-frame contact sheet for Short Film Mode). Give a new agent only production/kit/critic.md, that folder or contact sheet, story.json, timing.json and the film's path for closer looks. Use a critic who has not seen the film, the code or earlier reviews.
 2. Read the first impression before the faults. Make the one change that would lift it most, even when no single fault asks for it. Repair every blocker and visible fault without damaging what the critic said works. Leave the approved words alone. Take a problem in the words back to the speaker.
-3. Look at every repair yourself. Run `--check` and `--jumps`. Keep a copy of the cut.
-4. Repeat with a different critic.
+3. Look at every repair yourself. Run `--check` and `--jumps` where applicable, and inspect decoded frames from the final encoded file. Keep a copy of the cut.
+4. Repeat with a different critic when running multiple rounds.
 
 Stop when the planned rounds are done, not when a critic approves. Repair and check the last round's faults too, then report any that remain. If you cannot start a separate agent, use the same brief yourself and call it a self-review, not an independent one. If the critic would run on an outside service, get the speaker's permission before sending private material.
 
@@ -43,6 +52,6 @@ Critics see still frames. Never say that they, or you, watched the motion or hea
 
 ## Deliver
 
-Inspect the exported audio, cut points, text, compression and ending. Document missing checks and distinguish stills with editorial moves from character animation. Deliver the film and editable source assets, with any remaining limitations.
+Inspect the exported audio, cut points, text, compression, pixel format and ending. Document missing checks and distinguish stills with editorial moves from character animation. For Short Film Mode, deliver the mastered 1080p film, its 12-frame critic contact sheet and editable source assets, with any remaining limitations.
 
-For a live talk, choose image changes a speaker can comfortably cue. Keep the words and pauses in speaker notes. Preserve editable meeting details. Read delivery/README.md for the offline player and slide plan. Check the first cue, reveal, closing callback and any revised notes in the export. Offer the existing narrated film and an optional personal recording separately. Never silently replace the approved narration.
+For Live Presentation Mode, choose speaker-paced image changes a human presenter can comfortably cue. Keep the words and pauses in `rehearse.md` and Presenter View speaker notes. Preserve editable `.pptx` and meeting details. Read delivery/README.md for the offline player and slide plan. Check the first cue, reveal, closing callback and any revised notes in the export. Offer rehearsal voice or any narrated film separately. Never silently replace the approved narration.

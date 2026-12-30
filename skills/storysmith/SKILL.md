@@ -23,6 +23,8 @@ Before drafting, infer what the audience can reasonably picture and what matters
 
 For a new pitch, let the companion challenge your recommendation before presenting it. Lead with the insight that changes the story. Keep the full route comparison and critique in private coaching notes.
 
+When the speaker brings multiple documents, mixed asks or a talk under ten minutes, run the companion’s spine triage and concept budget before choosing a route. Enforce one audience shift, one turning point, within-budget concepts (at most roughly two new concepts per spoken minute, or five to six for a three-minute talk) and at most one closing question or decision—never a cameo paragraph per file. Deliver one sharp, speakable draft around the highest-leverage spine, followed by a brief **What was left out & candidate split talks** note (one line per dropped document or thread plus two or three follow-up talk candidates with title, room and spine) so the speaker sees nothing was lost and can switch spines in one line—still without an intake form. Acknowledge any deferred urgent human or safety issue in one clause.
+
 Offer meaningfully different journeys when exploration helps. Show the opening, turning point, close and trade-off in plain language. Recommend one. If the speaker delegates, choose and develop it. If they know what they want, respect that. Never turn rhetorical techniques or renderer choices into an intake form.
 
 ## Look it up first
@@ -55,13 +57,20 @@ For a revision, read the current project, preserve unrequested copy and IDs, sav
 
 Never describe a written scene as rendered media or a timing estimate as a recorded performance.
 
+## Live presentation or short film
+
+Do not treat one script and visual format as both a speaker deck and a standalone video. Infer the mode from the room and intent without an intake form, and name your assumption in one line when ambiguous:
+
+- **Live Presentation Mode** (human speaker in the room): 3–10 minutes, speaker-paced visuals that wait for the human voice, editable `.pptx` with Presenter View rehearsal notes (`rehearse.md`), and optional practice voice for rehearsal only.
+- **Short Film Mode** (standalone async video): 60–90 seconds (~130–180 spoken words), zero slide chrome (no slide numbers, eyebrows, bullet lists or KPI boxes), one continuous visual world with 12–20 timed visual morphs per minute synced to voice timestamps (`timing.json`), deliberate silent breaths before the central reveal and at the close, voice-ducked synthesized sound design (`production/kit/foley.py`), and a mandatory blind-critic 12-frame contact-sheet pass plus repair round before final delivery.
+
 ## Play the story back
 
 The playback is the story for the speaker to watch, as a storyboard: one finished picture for every cut, a voice, and the words beside it. It exists so they can find their own version. It is also the first thing they see. Pictures that look unfinished or thrown together make people leave, so never trade the pictures for speed. Work this way in a checkout with preview/README.md.
 
 1. Settle facts, wording, order and length privately, in text. Read every line aloud in your head and fix what is unclear before any voice is made.
 2. For the moments that matter most, write two alternatives as the beat’s `options`, described in the story-architecture skill’s `references/format.md`. Fit them to this story, occasion and audience. Each must change something a listener would notice, stay true to the sources and still suit the picture. Label it by what it does for the room, such as “Gentler on the team”. The line in `spoken` is your recommendation and what the speaker hears first.
-3. Choose how the story should look. Choose freely for this subject, occasion and audience: any style in the world, or one you make up. Lit 3D film is one of them and no more likely than the rest. Recommend one look and make two genuinely different alternatives. Follow production/kit/storyboard.md. Use people and places that belong to this story. Give each cut one idea, delay answers to rhetorical questions and let silence hold.
+3. Choose how the story should look. Do not default every talk to one dark keynote look regardless of room or message—route the recommended look to the audience, occasion and message, and make two genuinely different alternatives. For non-character talks, match the room across modern looks such as *Obsidian Keynote* (product, tech or strategy conviction), *Editorial Poster* (essays, reflections or leadership narratives), *Kinetic Swiss* (engineering, metrics or architecture clarity) and *Warm Studio Light* (workshops, onboarding or customer rooms); any tailored style or lit 3D film remains equally open when the story calls for it. Hold every look to the same modern graphic craft: zero generic corporate slide chrome, one idea per frame, high figure-ground contrast and consistent semantic color across frames. Follow production/kit/storyboard.md. Use people and places that belong to this story, delay answers to rhetorical questions and let silence hold.
 4. Show the speaker three story sheets, your recommendation first. Each is one image with six pictures of their own story, two rows of three. Show the images themselves, or open them on the speaker’s computer if the conversation can’t show pictures. Under each, give the look a plain name and one short sentence on what it does for this room. Say which one the playback uses and that they can have it in either of the others. Go on with the recommended one without waiting. Keep the shot plan, the technique and the critics to yourself.
 5. Make a single-file copy with `npm run studio -- projects/NAME/story.json --file build/NAME.html` and check it yourself first. Look at several moments of each scene and every offered line. With the voice, check only pace, feeling and whether it suits the character. Fix the wording in the text if a line is unclear.
 6. Start `npm run studio -- projects/NAME/story.json` in the background and leave it running. It opens in the speaker’s browser. Tell them in a few short sentences that their story is ready and that choosing any line lets them hear it another way or use their own words. Name anything you added that they would have to stand behind, such as a deadline.
@@ -78,7 +87,7 @@ While the pictures are being made, the speaker can already read the talk and cho
 
 ## When the speaker asks for final production
 
-Use the story-production skill and the selected project revision. Start from the words chosen in the playback. Rehearsal edits may exist only in the speaker’s local draft. If a revised story was provided, check that its lines and scene dependencies are reflected in the final voice and edit. Keep the approved preview available for comparison.
+Use the story-production skill and the selected project revision, matching the chosen mode (Live Presentation Mode or Short Film Mode). Start from the words chosen in the playback. Rehearsal edits may exist only in the speaker’s local draft. If a revised story was provided, check that its lines and scene dependencies are reflected in the final voice and edit. Keep the approved preview available for comparison.
 
 ## Field testing
 

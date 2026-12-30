@@ -6,9 +6,23 @@ Settle the words first. Pictures are made for words that stay.
 
 ## Three looks
 
-Choose the look freely for this subject, this occasion and these listeners. Any style in the world is allowed, including one you make up. [Lit 3D film](look-3d.md) is one of them, not the starting point. If the speaker has already said how it should look, that is the recommendation.
+Do not default every talk to one dark keynote look regardless of room or message. Route the recommended look to the audience, occasion and message, and pick two genuinely different alternatives. If the speaker has already said how it should look, that is the recommendation.
 
-Pick one to recommend and two genuinely different alternatives. For each, write
+For non-character talks, start by matching the room across four modern look directions—any custom style or [Lit 3D film](look-3d.md) remains equally open when the story calls for it:
+
+- **Obsidian Keynote** — product, tech or strategy conviction: deep dark stage, cool directional key light, tight neo-grotesk type and subtle film grain.
+- **Editorial Poster** — essays, reflections or leadership narratives: warm archival paper ground, high-contrast serif display, restrained print ink accents and tactile grain.
+- **Kinetic Swiss** — engineering, metrics or architecture clarity: gallery chalk ground, visible 12-column grid, crisp rules, square geometry and one high-signal accent.
+- **Warm Studio Light** — workshops, onboarding or customer rooms: sunlit warm alabaster wash, soft porcelain elevation and calm, approachable contrast.
+
+Hold every look to the same modern graphic craft standards:
+
+- Zero generic corporate slide chrome: no repeating gradient headers, footers, slide-number pills, bullet lists, drop-shadowed card walls or rainbow quadrants.
+- One idea per frame, with varied spatial geometry across consecutive cuts instead of one repeated template.
+- High figure-ground contrast and clean padding so every focal element and label holds at one-third scale.
+- Cross-frame semantic color consistency: once a color represents a concept, axis or state, keep that mapping locked across every cut.
+
+For each of the three looks, write
 
 - a plain name and one short sentence to the speaker about what it does for this room
 - a description for whoever draws it, in 80 words or fewer: what the look is, what it is made of, how people are shown and what to be careful with in this story
@@ -65,7 +79,7 @@ That writes the pictures and `sheet.jpg`. Make 3D film with [its own guide](look
    node production/kit/draw.mjs projects/NAME/looks/LOOK/page.html --board projects/NAME/board
    ```
 
-6. Give the finished storyboard to one fresh critic, a new agent that has seen neither the pictures nor the code. Send [critic-board.md](critic-board.md) and a folder with the pictures, `board.json`, `sheet.jpg` and `story.json`. Nothing about your intentions. Make the one change that would lift the first impression most, repair every `BLOCKER` and `VISIBLE` fault, and look at each repair yourself.
+6. Give the finished storyboard to one fresh critic, a new agent that has seen neither the pictures nor the code. Send [critic-board.md](critic-board.md) and a folder with the pictures, `board.json`, `sheet.jpg` and `story.json`. Nothing about your intentions. For non-character graphic talks, also audit spoken-vs-visual count and structure fidelity, one-third-scale legibility, absence of corporate slide chrome and cross-frame semantic color consistency. Make the one change that would lift the first impression most, repair every `BLOCKER` and `VISIBLE` fault, and look at each repair yourself.
 7. Play the single file and check that each picture lands with its sentence.
 
 `projects/NAME/board` always holds the look the speaker has now. If they choose another sheet, draw every cut in that look and write it there. Reloading the playback shows it.
