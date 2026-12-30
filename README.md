@@ -53,6 +53,7 @@ Open this folder in your agent and say “Use StorySmith to coach me.” If skil
 | --- | --- |
 | Find and rehearse a story in chat | An AI assistant and the [chat edition](chat-edition/START.md) |
 | Check a structured story | Node 18 or later. Run `npm run test:stories` without installing dependencies |
+| Check what local tools are ready | Node 18 or later. Run `npm run doctor` before `npm ci` to see your capability tier and exact install steps |
 | Watch the offline example | The [film and rehearsal](demo/Three-calls.html) or the [playback](demo/Three-calls-playback.html) in Chrome |
 | Watch my own story and change its words | A workspace agent and the [preview setup](preview/README.md) |
 | Make an animated film | A workspace agent and [the film kit](production/kit/README.md) |

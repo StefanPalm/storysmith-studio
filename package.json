@@ -5,6 +5,8 @@
   "scripts": {
     "test": "npm run test:stories && npm run test:demo",
     "test:stories": "node --test story.test.mjs",
+    "doctor": "node scripts/storysmith-doctor.mjs",
+    "deliver:pptx": "node delivery/deliver-pptx.mjs",
     "studio": "node preview/studio.mjs",
     "test:studio": "node preview/studio-test.mjs",
     "preview": "node preview/build.mjs",

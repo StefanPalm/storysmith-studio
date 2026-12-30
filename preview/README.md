@@ -4,7 +4,7 @@ Watch your story with its words beside the picture. Choose any line to hear it a
 
 ## Open it
 
-You need Node, Chrome, ffmpeg, Python through uv, and the Kokoro v1 ONNX model and voices on your computer. From the checkout root run
+You need Node, Chrome, ffmpeg, Python through uv, and the Kokoro v1 ONNX model and voices on your computer. Run `npm run doctor` first (works before `npm ci`) to verify which tools are already installed and get copy-paste commands for anything missing. From the checkout root run
 
 ```sh
 npm ci

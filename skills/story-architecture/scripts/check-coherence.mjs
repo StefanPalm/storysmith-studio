@@ -1,0 +1,1212 @@
+#!/usr/bin/env node
+/**
+ * StorySmith Pre-Render Coherence & Fact-Guard Linter
+ *
+ * Pure deterministic Node 18+ ESM analyzer (zero external dependencies).
+ * Inspects story.json, optional visuals.js (via sandboxed headless Canvas2D
+ * execution), and optional external source markdown files.
+ *
+ * Usage:
+ *   node skills/story-architecture/scripts/check-coherence.mjs <story.json>
+ *     [--visuals <visuals.js>] [--sources <file.md> ...] [--wpm 135] [--json] [--strict]
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
+
+// ---------------------------------------------------------------------------
+// 1. Number & Quantity Extraction (digits + English number words + fractions)
+// ---------------------------------------------------------------------------
+
+const SMALL_NUMS = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+  sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+};
+const TENS_NUMS = {
+  twenty: 20, thirty: 30, forty: 40, fifty: 50,
+  sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+
+function parseIntegerWords(str) {
+  if (!str) return null;
+  if (/^\d+(?:\.\d+)?$/.test(str)) return Number(str);
+  const tokens = str.split(/\s+/).filter(Boolean);
+  let total = 0;
+  let current = 0;
+  let matchedAny = false;
+
+  for (const tok of tokens) {
+    if (tok in SMALL_NUMS) {
+      current += SMALL_NUMS[tok];
+      matchedAny = true;
+    } else if (tok in TENS_NUMS) {
+      current += TENS_NUMS[tok];
+      matchedAny = true;
+    } else if (tok === "hundred") {
+      current = (current || 1) * 100;
+      matchedAny = true;
+    } else if (tok === "thousand") {
+      total += (current || 1) * 1000;
+      current = 0;
+      matchedAny = true;
+    } else {
+      return null;
+    }
+  }
+  return matchedAny ? total + current : null;
+}
+
+function parseSpokenNumberPhrase(phrase) {
+  const cleaned = phrase
+    .toLowerCase()
+    .replace(/-/g, " ")
+    .replace(/\band\b/g, " ")
+    .trim();
+  if (!cleaned) return null;
+
+  const pointParts = cleaned.split(/\bpoint\b/);
+  const intVal = parseIntegerWords(pointParts[0].trim());
+  if (intVal === null) return null;
+  if (pointParts.length === 1) return intVal;
+
+  const fracTokens = pointParts[1].trim().split(/\s+/).filter(Boolean);
+  if (!fracTokens.length) return intVal;
+  let fracStr = "";
+  for (const tok of fracTokens) {
+    if (tok in SMALL_NUMS && SMALL_NUMS[tok] < 10) fracStr += String(SMALL_NUMS[tok]);
+    else if (/^\d+$/.test(tok)) fracStr += tok;
+    else return null;
+  }
+  return Number(`${intVal}.${fracStr}`);
+}
+
+const NUM_WORD =
+  "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)";
+const SPOKEN_NUM_SEQ = `${NUM_WORD}(?:[\\s-]+${NUM_WORD})*(?:\\s+point\\s+(?:${NUM_WORD}(?:\\s+${NUM_WORD})*|\\d+))?`;
+
+function parseModifier(prefix) {
+  const p = (prefix || "").toLowerCase().trim();
+  if (/\b(?:nearly|almost|close to|just under|up to)\b/.test(p)) return "nearly";
+  if (/\b(?:under|below|less than|fewer than)\b/.test(p) || /</.test(p)) return "under";
+  if (/\b(?:over|above|more than|exceeding|at least)\b/.test(p) || />/.test(p)) return "over";
+  if (/\b(?:roughly|about|around|approximately|circa)\b/.test(p) || /~/.test(p)) return "roughly";
+  return "exact";
+}
+
+function buildRange(value, approx) {
+  switch (approx) {
+    case "nearly":
+      return { min: value - Math.max(5, value * 0.12), max: value + 0.5 };
+    case "under":
+      return { min: 0, max: value + 0.25 };
+    case "over":
+      return { min: value - 0.25, max: 1000 };
+    case "roughly":
+      return { min: value - Math.max(2.0, value * 0.08), max: value + Math.max(2.0, value * 0.08) };
+    case "fraction":
+      return { min: value - 5, max: value + 5 };
+    default:
+      return { min: value - 0.6, max: value + 0.6 };
+  }
+}
+
+export function extractQuantities(text) {
+  if (!text) return [];
+  const results = [];
+  const seenSpans = [];
+  const markSpan = (start, end) => {
+    for (const [s, e] of seenSpans) {
+      if (start < e && end > s) return false;
+    }
+    seenSpans.push([start, end]);
+    return true;
+  };
+
+  // A. Digit percentages: "<10%", "~21.0%", "22.3%", "60%" (avoid treating arrow "->" as ">")
+  const digPctRe =
+    /((?:nearly|almost|under|below|over|above|roughly|about|around|less than|more than)?\s*(?:[~<]|(?<!-)>)?)?\s*(\d+(?:\.\d+)?)\s*%/gi;
+  for (const m of text.matchAll(digPctRe)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (!markSpan(start, end)) continue;
+    const value = Number(m[2]);
+    const approx = parseModifier(m[1]);
+    results.push({
+      value,
+      unit: "percent",
+      approx,
+      ...buildRange(value, approx),
+      raw: m[0].trim(),
+      index: start,
+    });
+  }
+
+  // B. Spoken word percentages: "twenty-two point three percent", "nearly seventy percent"
+  const wordPctRe = new RegExp(
+    `((?:nearly|almost|under|below|over|above|roughly|about|around|just under|less than|more than)\\s+)?(${SPOKEN_NUM_SEQ})\\s*(?:percent|per\\s+cent)\\b`,
+    "gi",
+  );
+  for (const m of text.matchAll(wordPctRe)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (!markSpan(start, end)) continue;
+    const value = parseSpokenNumberPhrase(m[2]);
+    if (value === null) continue;
+    const approx = parseModifier(m[1]);
+    results.push({
+      value,
+      unit: "percent",
+      approx,
+      ...buildRange(value, approx),
+      raw: m[0].trim(),
+      index: start,
+    });
+  }
+
+  // C. Verbal proportion fractions: "half of", "a third of", "a quarter of", "three quarters of"
+  const fracDefs = [
+    { re: /\b(nearly\s+|almost\s+|roughly\s+|about\s+|over\s+|more than\s+)?half\s+(?:of\b|the\b)/gi, value: 50 },
+    { re: /\b(nearly\s+|almost\s+|roughly\s+|about\s+|over\s+)?(?:a|one)[\s-]+third\s+(?:of\b|the\b)/gi, value: 33.3 },
+    { re: /\b(nearly\s+|almost\s+|roughly\s+|about\s+|over\s+)?(?:a|one)[\s-]+quarter\s+(?:of\b|the\b)/gi, value: 25 },
+    { re: /\b(nearly\s+|almost\s+|roughly\s+|about\s+|over\s+)?three[\s-]+quarters\s+(?:of\b|the\b)/gi, value: 75 },
+  ];
+  for (const fd of fracDefs) {
+    for (const m of text.matchAll(fd.re)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (!markSpan(start, end)) continue;
+      const mod = parseModifier(m[1]);
+      const approx = mod === "exact" ? "fraction" : mod;
+      results.push({
+        value: fd.value,
+        unit: "percent",
+        approx,
+        ...buildRange(fd.value, approx),
+        raw: m[0].trim(),
+        isFraction: true,
+        index: start,
+      });
+    }
+  }
+
+  // D. Durations: "45 min", "forty-five-minute", "60 minutes", "0h", "400 hours"
+  const digDurRe = /(\d+(?:\.\d+)?)\s*(min(?:ute)?s?|hr?s?|hours?)\b/gi;
+  for (const m of text.matchAll(digDurRe)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (!markSpan(start, end)) continue;
+    const u = m[2].toLowerCase().startsWith("h") ? "hours" : "minutes";
+    const value = Number(m[1]);
+    results.push({
+      value,
+      unit: u,
+      approx: "exact",
+      ...buildRange(value, "exact"),
+      raw: m[0].trim(),
+      index: start,
+    });
+  }
+  const wordDurRe = new RegExp(`(${SPOKEN_NUM_SEQ})[\\s-]+(minutes?|hours?)\\b`, "gi");
+  for (const m of text.matchAll(wordDurRe)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (!markSpan(start, end)) continue;
+    const value = parseSpokenNumberPhrase(m[1]);
+    if (value === null) continue;
+    const u = m[2].toLowerCase().startsWith("h") ? "hours" : "minutes";
+    results.push({
+      value,
+      unit: u,
+      approx: "exact",
+      ...buildRange(value, "exact"),
+      raw: m[0].trim(),
+      index: start,
+    });
+  }
+
+  return results;
+}
+
+function quantityMatches(spokenQty, targetValue, targetApprox = "exact") {
+  if (spokenQty.approx === "under" && targetApprox === "under") {
+    return Math.abs(spokenQty.value - targetValue) <= 0.6;
+  }
+  if (spokenQty.approx === "over" && targetApprox === "over") {
+    return Math.abs(spokenQty.value - targetValue) <= 0.6;
+  }
+  if (targetApprox === "under" && spokenQty.approx === "exact" && spokenQty.value < targetValue) {
+    return true;
+  }
+  return targetValue >= spokenQty.min && targetValue <= spokenQty.max;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Headless Sandboxed Canvas2D Execution of visuals.js
+// ---------------------------------------------------------------------------
+
+function buildClockLines(spoken, speakDur) {
+  const parts = spoken
+    .split(/(?<=[.!?—])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const totalWords = Math.max(1, spoken.trim().split(/\s+/).length);
+  let wordsSoFar = 0;
+  return parts.map((text) => {
+    const words = text.split(/\s+/).filter(Boolean).length;
+    const at = (wordsSoFar / totalWords) * speakDur;
+    const duration = (words / totalWords) * speakDur;
+    wordsSoFar += words;
+    return { text, at, duration };
+  });
+}
+
+function createMockCanvasContext(captureLog) {
+  const stateStack = [];
+  let state = { globalAlpha: 1, font: "16px sans-serif" };
+
+  const noop = () => {};
+  const gradStub = { addColorStop: noop };
+
+  const base = {
+    get globalAlpha() { return state.globalAlpha; },
+    set globalAlpha(v) { if (Number.isFinite(v)) state.globalAlpha = v; },
+    get font() { return state.font; },
+    set font(v) { state.font = String(v); },
+    fillStyle: "#000",
+    strokeStyle: "#000",
+    lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    shadowColor: "transparent",
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    letterSpacing: "0px",
+    save() { stateStack.push({ ...state }); },
+    restore() { if (stateStack.length) state = stateStack.pop(); },
+    getTransform() { return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; },
+    createRadialGradient() { return gradStub; },
+    createLinearGradient() { return gradStub; },
+    createPattern() { return {}; },
+    createImageData(w, h) {
+      return { width: w, height: h, data: new Uint8ClampedArray(Math.max(1, w * h * 4)) };
+    },
+    putImageData: noop,
+    measureText(str) { return { width: String(str).length * 9 }; },
+    fillText(text, x = 0, y = 0) {
+      const s = String(text ?? "").trim();
+      if (s && state.globalAlpha >= 0.05) {
+        captureLog.push({ text: s, x, y, font: state.font, alpha: state.globalAlpha });
+      }
+    },
+    strokeText(text, x = 0, y = 0) {
+      const s = String(text ?? "").trim();
+      if (s && state.globalAlpha >= 0.05) {
+        captureLog.push({ text: s, x, y, font: state.font, alpha: state.globalAlpha });
+      }
+    },
+  };
+
+  return new Proxy(base, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      return noop;
+    },
+  });
+}
+
+class MockPath2D {
+  constructor() {}
+  addPath() {}
+  closePath() {}
+  moveTo() {}
+  lineTo() {}
+  bezierCurveTo() {}
+  quadraticCurveTo() {}
+  arc() {}
+  arcTo() {}
+  ellipse() {}
+  rect() {}
+  roundRect() {}
+}
+
+function runVisualsSandbox(visualsCode, story, wpm = 135) {
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    Path2D: MockPath2D,
+    document: {
+      createElement(tag) {
+        if (tag === "canvas") {
+          return {
+            width: 160,
+            height: 160,
+            getContext() {
+              return createMockCanvasContext([]);
+            },
+          };
+        }
+        return {};
+      },
+    },
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(visualsCode, ctx, { timeout: 600 });
+
+  if (typeof sandbox.illustrate !== "function") {
+    throw new Error("visuals.js did not define function illustrate(ctx, beat, clock, t)");
+  }
+
+  // Hook the VM realm's intrinsic RegExp.prototype so regex literals (/.../i) are traced.
+  const SandboxRegExpProto = vm.runInContext("Object.getPrototypeOf(/a/)", ctx);
+
+  function captureBeat(beat, spokenText, startSec) {
+    const words = spokenText.trim().split(/\s+/).length;
+    const speakDur = (60 * words) / wpm;
+    const totalSec = speakDur + (Number(beat.pause) || 0);
+    const rawLines = buildClockLines(spokenText, speakDur);
+    const lineQueries = [];
+    let activeFindPatterns = null;
+
+    const origTest = SandboxRegExpProto.test;
+    SandboxRegExpProto.test = function (str) {
+      if (activeFindPatterns) activeFindPatterns.set(String(this), new RegExp(this.source, this.flags));
+      return origTest.call(this, str);
+    };
+
+    const trackedLines = new Proxy(rawLines, {
+      get(target, prop) {
+        if (prop === "find") {
+          return (fn) => {
+            activeFindPatterns = new Map();
+            let found;
+            try {
+              found = target.find(fn);
+            } finally {
+              const patterns = [...activeFindPatterns.keys()];
+              const regexes = [...activeFindPatterns.values()];
+              activeFindPatterns = null;
+              const key = patterns.length ? patterns.join(" | ") : String(fn);
+              lineQueries.push({ key, regexes, matched: Boolean(found) });
+            }
+            return found;
+          };
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+
+    const clock = { start: startSec, seconds: totalSec, lines: trackedLines };
+    const beatObj = { ...beat, spoken: spokenText };
+    const captured = [];
+    const seen = new Set();
+
+    try {
+      for (const frac of [0.25, 0.65, 0.96]) {
+        const t = Math.max(0.5, speakDur * frac);
+        const log = [];
+        const mockCtx = createMockCanvasContext(log);
+        sandbox.illustrate(mockCtx, beatObj, clock, t);
+        for (const entry of log) {
+          const key = entry.text.replace(/\s+/g, " ").trim();
+          if (!seen.has(key)) {
+            seen.add(key);
+            captured.push(entry);
+          }
+        }
+      }
+    } finally {
+      SandboxRegExpProto.test = origTest;
+    }
+
+    const queryMap = new Map();
+    for (const q of lineQueries) {
+      const prev = queryMap.get(q.key);
+      queryMap.set(q.key, {
+        key: q.key,
+        regexes: prev?.regexes?.length ? prev.regexes : q.regexes,
+        matched: Boolean(prev?.matched) || q.matched,
+      });
+    }
+
+    return {
+      entries: captured,
+      lines: captured.map((e) => e.text),
+      lineQueries: [...queryMap.values()],
+      duration: totalSec,
+    };
+  }
+
+  const perBeat = new Map();
+  const perOption = new Map();
+  let startSec = 0;
+
+  for (const beat of story.beats) {
+    const res = captureBeat(beat, beat.spoken, startSec);
+    perBeat.set(beat.id, res);
+
+    if (Array.isArray(beat.options)) {
+      const optResults = beat.options.map((opt, idx) => ({
+        index: idx,
+        label: opt.label,
+        spoken: opt.spoken,
+        ...captureBeat(beat, opt.spoken, startSec),
+      }));
+      perOption.set(beat.id, optResults);
+    }
+    startSec += res.duration;
+  }
+
+  return { mode: "sandbox", perBeat, perOption };
+}
+
+function isChromeLine(line, beat) {
+  if (/^\d{1,2}\s*\/\s*\d{1,2}\s*[·•|-]/.test(line)) return true;
+  if (beat?.chapter && line.toUpperCase() === beat.chapter.toUpperCase()) return false;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Text Normalization Helpers
+// ---------------------------------------------------------------------------
+
+function normalizeForOverlap(text) {
+  let s = String(text || "");
+  const wordPctRe = new RegExp(`(${SPOKEN_NUM_SEQ})\\s*(?:percent|per\\s+cent)\\b`, "gi");
+  s = s.replace(wordPctRe, (full, numPart) => {
+    const v = parseSpokenNumberPhrase(numPart);
+    return v === null ? full : `${v} percent`;
+  });
+  s = s.replace(/(\d+(?:\.\d+)?)\s*%/g, "$1 percent");
+  s = s.replace(/[’']/g, "'").replace(/can't/gi, "cannot").replace(/won't/gi, "will not");
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9.\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeWords(text) {
+  const n = normalizeForOverlap(text);
+  return n ? n.split(" ") : [];
+}
+
+// ---------------------------------------------------------------------------
+// 4. Deterministic Coherence & Fact-Guard Rules
+// ---------------------------------------------------------------------------
+
+const CARDINAL_WORDS = {
+  one: 1, single: 1, "1": 1,
+  two: 2, pair: 2, twin: 2, "2": 2,
+  three: 3, trio: 3, "3": 3,
+  four: 4, "4": 4,
+  five: 5, "5": 5,
+};
+
+function extractQuestionCardinalityClaims(text) {
+  const claims = [];
+  const re =
+    /\b(one|single|two|three|four|five|[1-5])\s+(?:more\s+|shared\s+|final\s+|simple\s+|open\s+)?(questions?)\b/gi;
+  for (const m of text.matchAll(re)) {
+    const n = CARDINAL_WORDS[m[1].toLowerCase()];
+    if (n) claims.push({ count: n, raw: m[0] });
+  }
+  return claims;
+}
+
+function countActualSpokenQuestions(spoken) {
+  const qSentences = spoken.match(/[^.!?]*\?/g) || [];
+  let total = 0;
+  for (const qs of qSentences) {
+    total += 1;
+    // Detect compound second interrogative clause within the same '?' sentence,
+    // e.g. "what metric should we track — and who owns the follow-up?"
+    // Ignore leading conjunctions on a separate question sentence ("And who owns...?").
+    const body = qs.trim().replace(/^(?:and|or|but|so)\s+/i, "");
+    const secondInterrogRe =
+      /(?:—|--|,|;)\s*(?:and|or)\s+(?:what|which|who|whom|whose|how|where|when|why)\b|\band\s+(?:who|what|which|how|where|when|why)\s+(?:should|would|will|can|could|does|do|did|is|are|owns|holds|gets|makes)\b/gi;
+    const extras = body.match(secondInterrogRe);
+    if (extras) total += extras.length;
+  }
+  return total;
+}
+
+function countActualVisualQuestions(visualLines) {
+  const qMarks = visualLines.filter((l) => l.includes("?")).length;
+  const numbered = new Set();
+  for (const l of visualLines) {
+    const m = l.match(/^(?:0?([1-9])\s*[·•.):\-])/);
+    if (m && !/^\d{1,2}\s*\/\s*\d{1,2}/.test(l)) {
+      numbered.add(Number(m[1]));
+    }
+  }
+  return { qMarks, numberedCards: numbered.size };
+}
+
+function checkCardinality(story, visuals, findings) {
+  for (const beat of story.beats) {
+    const vLines = (visuals?.perBeat.get(beat.id)?.lines || []).filter((l) => !isChromeLine(l, beat));
+    const spokenClaims = extractQuestionCardinalityClaims(beat.spoken);
+    const chapterClaims = extractQuestionCardinalityClaims(beat.chapter || "");
+    const visualClaims = vLines.flatMap((l) => extractQuestionCardinalityClaims(l));
+
+    const actualSpokenQ = countActualSpokenQuestions(beat.spoken);
+    const { qMarks: visualQMarks, numberedCards } = countActualVisualQuestions(vLines);
+
+    for (const claim of spokenClaims) {
+      if (actualSpokenQ > 0 && actualSpokenQ !== claim.count) {
+        findings.push({
+          rule: "cardinality-contradiction",
+          severity: "error",
+          beatId: beat.id,
+          message: `Spoken text promises "${claim.raw}" (${claim.count}) but actually asks ${actualSpokenQ} distinct questions.`,
+        });
+      }
+    }
+
+    for (const claim of chapterClaims) {
+      if (actualSpokenQ > 0 && actualSpokenQ !== claim.count) {
+        findings.push({
+          rule: "cardinality-contradiction",
+          severity: "error",
+          beatId: beat.id,
+          message: `Chapter heading "${beat.chapter}" promises ${claim.count} question(s), but spoken text asks ${actualSpokenQ}.`,
+        });
+      }
+    }
+
+    for (const vClaim of visualClaims) {
+      const effectiveVisualCount = Math.max(visualQMarks, numberedCards >= 2 ? numberedCards : 0);
+      if (effectiveVisualCount > 0 && effectiveVisualCount !== vClaim.count) {
+        findings.push({
+          rule: "cardinality-contradiction",
+          severity: "error",
+          beatId: beat.id,
+          message: `Visual displays "${vClaim.raw}" (${vClaim.count}) while rendering ${effectiveVisualCount} question prompts/cards on screen.`,
+        });
+      }
+      for (const sClaim of spokenClaims) {
+        if (sClaim.count !== vClaim.count) {
+          findings.push({
+            rule: "cardinality-contradiction",
+            severity: "error",
+            beatId: beat.id,
+            message: `Cross-modal cardinality conflict: spoken says "${sClaim.raw}" (${sClaim.count}) while visual says "${vClaim.raw}" (${vClaim.count}).`,
+          });
+        }
+      }
+    }
+  }
+}
+
+function extractCodes(text) {
+  // Distinctive uppercase alphanumeric codes/identifiers (e.g. RFC 42, KPI-7, ERR-503, S1.4.19).
+  const codes = new Set();
+  for (const m of text.matchAll(/\b([A-Z]{2,6}[-\s]?\d+[A-Za-z]?|[A-Z]\d+(?:\.\d+)+)\b/g)) {
+    codes.add(m[1].replace(/\s+/g, " ").toUpperCase());
+  }
+  return codes;
+}
+
+function checkPrematureReveal(story, visuals, findings) {
+  if (!visuals) return new Map();
+
+  const firstSpokenPct = [];
+  const firstSpokenCode = new Map();
+
+  story.beats.forEach((beat, idx) => {
+    for (const q of extractQuantities(beat.spoken)) {
+      if (q.unit === "percent") {
+        firstSpokenPct.push({ beatIdx: idx, beatId: beat.id, qty: q });
+      }
+    }
+    for (const code of extractCodes(beat.spoken)) {
+      if (!firstSpokenCode.has(code)) {
+        firstSpokenCode.set(code, { beatIdx: idx, beatId: beat.id });
+      }
+    }
+  });
+
+  const prematureKeys = new Map();
+
+  story.beats.forEach((beat, idx) => {
+    const vLines = (visuals.perBeat.get(beat.id)?.lines || []).filter((l) => !isChromeLine(l, beat));
+    const visualText = vLines.join(" · ");
+    const vQtys = extractQuantities(visualText);
+    const vCodes = extractCodes(visualText);
+    const spokenUpToNowPcts = firstSpokenPct.filter((x) => x.beatIdx <= idx);
+    const futureOnlyPcts = firstSpokenPct.filter((x) => x.beatIdx > idx);
+
+    for (const vq of vQtys) {
+      if (vq.unit !== "percent") continue;
+      const alreadySpoken = spokenUpToNowPcts.some((sp) => quantityMatches(sp.qty, vq.value, vq.approx));
+      if (alreadySpoken) continue;
+
+      const futureMatch = futureOnlyPcts.find((sp) => quantityMatches(sp.qty, vq.value, vq.approx));
+      if (futureMatch) {
+        if (!prematureKeys.has(beat.id)) prematureKeys.set(beat.id, new Set());
+        prematureKeys.get(beat.id).add(vq.value);
+        findings.push({
+          rule: "premature-reveal",
+          severity: "error",
+          beatId: beat.id,
+          message: `Visual on beat "${beat.id}" prematurely reveals "${vq.raw}" before it is first spoken on later beat "${futureMatch.beatId}".`,
+        });
+      }
+    }
+
+    for (const code of vCodes) {
+      const first = firstSpokenCode.get(code);
+      if (first && first.beatIdx > idx) {
+        findings.push({
+          rule: "premature-reveal",
+          severity: "error",
+          beatId: beat.id,
+          message: `Visual on beat "${beat.id}" prematurely reveals "${code}" before it is first introduced on later beat "${first.beatId}".`,
+        });
+      }
+    }
+  });
+
+  return prematureKeys;
+}
+
+function checkSpokenVisualNumberDrift(story, visuals, prematureKeys, findings) {
+  if (!visuals) return;
+
+  for (const beat of story.beats) {
+    const vLines = (visuals.perBeat.get(beat.id)?.lines || []).filter((l) => !isChromeLine(l, beat));
+    const visualText = vLines.join(" · ");
+    const spokenQtys = extractQuantities(beat.spoken);
+    const visualQtys = extractQuantities(visualText);
+    const prematureVals = prematureKeys.get(beat.id) || new Set();
+
+    for (const unit of ["percent", "minutes", "hours"]) {
+      const sList = spokenQtys.filter((q) => q.unit === unit);
+      const vList = visualQtys.filter((q) => q.unit === unit && !(unit === "percent" && prematureVals.has(q.value)));
+
+      if (!sList.length || !vList.length) continue;
+
+      for (const vq of vList) {
+        const matched = sList.some((sq) => quantityMatches(sq, vq.value, vq.approx));
+        if (!matched) {
+          const nearest = sList.reduce((best, cur) =>
+            Math.abs(cur.value - vq.value) < Math.abs(best.value - vq.value) ? cur : best,
+          );
+          if (unit === "hours" && vq.value === 0 && /\bsingle hour\b/i.test(beat.spoken)) continue;
+          findings.push({
+            rule: "spoken-visual-number-drift",
+            severity: "error",
+            beatId: beat.id,
+            message: `Visual displays "${vq.raw}" (${vq.value} ${unit}), which drifts from spoken "${nearest.raw}" (${nearest.value} ${unit}).`,
+          });
+        }
+      }
+    }
+  }
+}
+
+function checkSourceFactGuard(story, externalSourceTexts, findings) {
+  const sourceMap = new Map((story.sources || []).map((s) => [s.id, s]));
+  const externalAllText = externalSourceTexts.map((x) => x.text).join("\n");
+
+  for (const beat of story.beats) {
+    if (!beat.sources || !beat.sources.length) continue;
+
+    const citedEntries = beat.sources.map((id) => sourceMap.get(id)).filter(Boolean);
+    const citedText = citedEntries.map((s) => `${s.evidence} ${s.limit}`).join("\n");
+    const limitText = citedEntries.map((s) => s.limit || "").join("\n");
+    const combinedEvidence = `${citedText}\n${externalAllText}`;
+
+    const sourceQtys = extractQuantities(combinedEvidence);
+    const sourcePcts = sourceQtys.filter((q) => q.unit === "percent");
+    const spokenPcts = extractQuantities(beat.spoken).filter((q) => q.unit === "percent");
+
+    if (sourcePcts.length && spokenPcts.length) {
+      for (const sq of spokenPcts) {
+        const matched = sourcePcts.some(
+          (src) => quantityMatches(sq, src.value, src.approx) || quantityMatches(src, sq.value, sq.approx),
+        );
+        if (!matched) {
+          const nearest = sourcePcts.reduce((best, cur) =>
+            Math.abs(cur.value - sq.value) < Math.abs(best.value - sq.value) ? cur : best,
+          );
+          const delta = (sq.value - nearest.value).toFixed(1);
+          const ratio = nearest.value > 0 ? (sq.value / nearest.value).toFixed(1) : "∞";
+          findings.push({
+            rule: "source-spoken-exaggeration",
+            severity: "error",
+            beatId: beat.id,
+            message: `Spoken figure "${sq.raw}" (~${sq.value}%) is ungrounded in cited sources (nearest verified figure: ${nearest.raw} [${nearest.value}%], delta ${Number(delta) >= 0 ? "+" : ""}${delta}pp / ${ratio}x).`,
+          });
+        }
+      }
+    }
+
+    // Warn when a cited source's limit explicitly restricts scope while spoken text generalizes universally.
+    const hasRestrictedScope = /\b(?:only|subset|pilot|sample|limited to|single|excludes|not all|regional)\b/i.test(
+      limitText,
+    );
+    if (hasRestrictedScope) {
+      const broadened = beat.spoken.match(
+        /\b(?:all\s+(?:customers|users|teams|orders|calls|cases|regions|projects|surveys|accounts|tickets)|every\s+(?:customer|user|team|order|call|case|region|project|survey|account|ticket))\b/i,
+      );
+      if (broadened) {
+        findings.push({
+          rule: "source-scope-broadening",
+          severity: "warn",
+          beatId: beat.id,
+          message: `Spoken phrase "${broadened[0]}" may broaden the denominator beyond the cited source limit.`,
+        });
+      }
+    }
+  }
+}
+
+function longestContiguousRun(sentenceWords, slideWords) {
+  let maxRun = 0;
+  for (let i = 0; i < sentenceWords.length; i++) {
+    for (let j = 0; j < slideWords.length; j++) {
+      let k = 0;
+      while (
+        i + k < sentenceWords.length &&
+        j + k < slideWords.length &&
+        sentenceWords[i + k] === slideWords[j + k]
+      ) {
+        k++;
+      }
+      if (k > maxRun) maxRun = k;
+    }
+  }
+  return maxRun;
+}
+
+function orderedCoverage(sentenceWords, slideWords) {
+  let j = 0;
+  let matched = 0;
+  for (let i = 0; i < sentenceWords.length && j < slideWords.length; i++) {
+    const idx = slideWords.indexOf(sentenceWords[i], j);
+    if (idx !== -1) {
+      matched++;
+      j = idx + 1;
+    }
+  }
+  let best = matched / sentenceWords.length;
+  for (let start = 0; start < slideWords.length; start++) {
+    if (slideWords[start] !== sentenceWords[0]) continue;
+    let pos = start;
+    let m = 0;
+    for (let i = 0; i < sentenceWords.length; i++) {
+      const idx = slideWords.indexOf(sentenceWords[i], pos);
+      if (idx !== -1 && idx - pos <= 6) {
+        m++;
+        pos = idx + 1;
+      }
+    }
+    best = Math.max(best, m / sentenceWords.length);
+  }
+  return best;
+}
+
+function checkVerbatimScriptOnSlide(story, visuals, findings) {
+  if (!visuals) return;
+
+  for (let bIdx = 0; bIdx < story.beats.length; bIdx++) {
+    const beat = story.beats[bIdx];
+    const vLines = (visuals.perBeat.get(beat.id)?.lines || []).filter((l) => !isChromeLine(l, beat));
+    if (!vLines.length) continue;
+
+    const slideWords = tokenizeWords(vLines.join(" "));
+    if (slideWords.length < 6) continue;
+
+    const sentences = beat.spoken
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sentence of sentences) {
+      const sWords = tokenizeWords(sentence);
+      if (sWords.length < 8) continue;
+
+      const cov = orderedCoverage(sWords, slideWords);
+      const run = longestContiguousRun(sWords, slideWords);
+
+      if (cov >= 0.6 || run >= 7) {
+        const isClosingQuestion = bIdx === story.beats.length - 1 && sentence.includes("?");
+        findings.push({
+          rule: "verbatim-script-on-slide",
+          severity: isClosingQuestion && cov < 0.8 ? "warn" : "error",
+          beatId: beat.id,
+          message: `Slide copies ${Math.round(cov * 100)}% of spoken sentence verbatim (${run} consecutive shared words)${isClosingQuestion ? " [closing question]" : ""}: "${sentence.slice(0, 88)}${sentence.length > 88 ? "…" : ""}"`,
+        });
+      }
+    }
+  }
+}
+
+function checkOptionVsVisual(story, visuals, findings) {
+  if (!visuals || visuals.mode !== "sandbox") return;
+
+  const STOP = new Set([
+    "the", "a", "an", "is", "are", "was", "were", "to", "of", "for", "in",
+    "on", "at", "and", "or", "that", "this", "it", "be", "with", "as", "by",
+  ]);
+
+  for (const beat of story.beats) {
+    if (!Array.isArray(beat.options) || !beat.options.length) continue;
+
+    const baseRes = visuals.perBeat.get(beat.id);
+    const optResults = visuals.perOption.get(beat.id) || [];
+    const baseText = baseRes.lines.filter((l) => !isChromeLine(l, beat)).join(" · ");
+    const baseSpokenQtys = extractQuantities(beat.spoken);
+    const baseVisualQtys = extractQuantities(baseText);
+    const baseMatchedQueries = baseRes.lineQueries.filter((q) => q.matched);
+
+    for (const opt of optResults) {
+      const optVisualText = opt.lines.filter((l) => !isChromeLine(l, beat)).join(" · ");
+      const optSpokenQtys = extractQuantities(opt.spoken);
+      const optVisualQtys = extractQuantities(optVisualText);
+
+      // 1. Option introduces a percentage/duration that conflicts with hardcoded visual
+      for (const unit of ["percent", "minutes", "hours"]) {
+        const optUnitSpoken = optSpokenQtys.filter((q) => q.unit === unit);
+        const optUnitVisual = optVisualQtys.filter((q) => q.unit === unit);
+        const baseUnitSpoken = baseSpokenQtys.filter((q) => q.unit === unit);
+        const baseUnitVisual = baseVisualQtys.filter((q) => q.unit === unit);
+
+        if (!optUnitSpoken.length || !optUnitVisual.length) continue;
+
+        for (const oq of optUnitSpoken) {
+          const matchesOptVisual = optUnitVisual.some((vq) => quantityMatches(oq, vq.value, vq.approx));
+          if (!matchesOptVisual) {
+            const baseHadMatched = baseUnitVisual.some((vq) =>
+              baseUnitSpoken.some((bq) => quantityMatches(bq, vq.value, vq.approx)),
+            );
+            if (baseHadMatched) {
+              const nearest = optUnitVisual.reduce((best, cur) =>
+                Math.abs(cur.value - oq.value) < Math.abs(best.value - oq.value) ? cur : best,
+              );
+              findings.push({
+                rule: "option-vs-visual-breakage",
+                severity: "error",
+                beatId: beat.id,
+                message: `Option "${opt.label}" speaks "${oq.raw}", breaking hardcoded visual "${nearest.raw}".`,
+              });
+            }
+          }
+        }
+      }
+
+      // 2. lineAt / clock.lines animation cue breakage
+      const optQueryMap = new Map(opt.lineQueries.map((q) => [q.key, q.matched]));
+      const omittedLines = baseRes.lines.filter((l) => !opt.lines.includes(l));
+      for (const bq of baseMatchedQueries) {
+        if (optQueryMap.has(bq.key) && optQueryMap.get(bq.key) === false) {
+          // If the failed find() is an intentional conditional text guard whose
+          // suppressed label(s) directly match the guard regex, allow it cleanly.
+          const isIntentionalTextGuard =
+            omittedLines.length > 0 &&
+            bq.regexes?.length > 0 &&
+            omittedLines.every((line) => bq.regexes.some((re) => re.test(line)));
+          if (isIntentionalTextGuard) continue;
+          findings.push({
+            rule: "option-vs-visual-breakage",
+            severity: "error",
+            beatId: beat.id,
+            message: `Option "${opt.label}" breaks visual animation timing cue (${bq.key.slice(0, 72)}) — matched default spoken line but fails on option.`,
+          });
+        }
+      }
+
+      // 3. Hardcoded hero phrase in visual altered by option
+      const baseSlideLines = baseRes.lines.filter((l) => !isChromeLine(l, beat));
+      const baseNorm = normalizeForOverlap(beat.spoken);
+      const optNorm = normalizeForOverlap(opt.spoken);
+      const optWordSet = new Set(optNorm.split(" "));
+      for (const vLine of baseSlideLines) {
+        const vNorm = normalizeForOverlap(vLine);
+        const vWords = vNorm ? vNorm.split(" ") : [];
+        if (vWords.length < 5 || vWords.length > 12) continue;
+        if (baseNorm.includes(vNorm) && !optNorm.includes(vNorm) && opt.lines.includes(vLine)) {
+          const contentWords = vWords.filter((w) => !STOP.has(w) && w.length > 2);
+          const kept = contentWords.filter((w) => optWordSet.has(w)).length;
+          const keptRatio = contentWords.length ? kept / contentWords.length : 1;
+          if (keptRatio < 0.75) {
+            findings.push({
+              rule: "option-vs-visual-breakage",
+              severity: "warn",
+              beatId: beat.id,
+              message: `Option "${opt.label}" alters hero visual line "${vLine}" (only ${Math.round(keptRatio * 100)}% key words retained) while visuals.js hardcodes it.`,
+            });
+          }
+        }
+      }
+    }
+  }
+}
+
+const COMMON_SENTENCE_STARTERS = new Set([
+  "The", "This", "That", "These", "Those", "When", "Where", "What", "Which", "Who", "Why", "How",
+  "If", "In", "On", "At", "By", "For", "From", "With", "Without", "Once", "Until", "Before", "After",
+  "And", "But", "Yet", "So", "Or", "Nor", "Not", "No", "Yes", "All", "Some", "Most", "Many", "Few",
+  "First", "Second", "Third", "Next", "Then", "Now", "Here", "There", "Still", "Only", "Even",
+  "Ahead", "Again", "Remember", "Think", "Look", "Ask", "Leave", "Tell", "Start", "Starting",
+  "Instead", "Meanwhile", "Otherwise", "However", "Because", "Since", "While", "Although",
+  "Filtering", "Automating", "Saying", "Busy", "Local", "Informational", "Unfiltered",
+  "Compounded", "Zero", "One", "Two", "Three", "Eighteen", "Roughly", "Nearly", "About", "Our",
+  "Your", "Their", "Its", "Every", "Each", "Both", "Either", "Neither", "Across", "Built", "Nobody",
+  "Push", "Pull", "Regional", "Global", "A", "An", "As", "It", "We", "You", "They", "He", "She", "I",
+]);
+
+function extractDistinctEntities(spoken) {
+  const entities = new Set();
+  for (const m of spoken.matchAll(/\b(?:[A-Z]{2,6}[-\s]?\d+[A-Za-z]?|[A-Z]{2,}[0-9]*)\b/g)) {
+    entities.add(m[0].replace(/\s+/g, " "));
+  }
+  const sentences = spoken.split(/(?<=[.!?—])\s+/);
+  for (const sent of sentences) {
+    const tokens = sent.match(/\b[A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+)*/g) || [];
+    tokens.forEach((phrase, idx) => {
+      const firstWord = phrase.split(/\s+/)[0];
+      if (idx === 0 && COMMON_SENTENCE_STARTERS.has(firstWord)) {
+        const rest = phrase.split(/\s+/).slice(1).join(" ");
+        if (rest) entities.add(rest);
+        return;
+      }
+      if (phrase.length >= 2 && !COMMON_SENTENCE_STARTERS.has(phrase)) {
+        entities.add(phrase);
+      }
+    });
+  }
+  return entities;
+}
+
+function checkConceptDensity(story, visuals, findings) {
+  for (const beat of story.beats) {
+    const words = beat.spoken.trim().split(/\s+/).length;
+    const qtys = extractQuantities(beat.spoken);
+    const distinctNums = new Set(qtys.map((q) => `${q.value}:${q.unit}`)).size;
+    const entities = extractDistinctEntities(beat.spoken);
+    const distinctEntities = entities.size;
+
+    const vLines = (visuals?.perBeat.get(beat.id)?.lines || []).filter((l) => !isChromeLine(l, beat));
+    const visualWords = vLines.join(" ").trim().split(/\s+/).filter(Boolean).length;
+
+    const reasons = [];
+    let sev = null;
+
+    if (words > 120) { reasons.push(`${words} spoken words (>120)`); sev = "error"; }
+    else if (words > 95) { reasons.push(`${words} spoken words (>95)`); sev = sev || "warn"; }
+
+    if (distinctNums >= 7) { reasons.push(`${distinctNums} distinct metrics (>=7)`); sev = "error"; }
+    else if (distinctNums >= 5) { reasons.push(`${distinctNums} distinct metrics (>=5)`); sev = sev || "warn"; }
+
+    if (distinctEntities >= 13) { reasons.push(`${distinctEntities} distinct entities/acronyms (>=13)`); sev = "error"; }
+    else if (distinctEntities >= 9) { reasons.push(`${distinctEntities} distinct entities/acronyms (>=9)`); sev = sev || "warn"; }
+
+    if (reasons.length >= 2 && sev === "warn") sev = "error";
+
+    if (reasons.length) {
+      findings.push({
+        rule: "concept-density-overload",
+        severity: sev,
+        beatId: beat.id,
+        message: `High spoken cognitive load on beat "${beat.id}": ${reasons.join(", ")}.`,
+      });
+    }
+
+    if (visualWords > 65) {
+      findings.push({
+        rule: "visual-text-density",
+        severity: "warn",
+        beatId: beat.id,
+        message: `Slide renders ${visualWords} words on beat "${beat.id}" (>65); consider trimming on-screen text.`,
+      });
+    }
+  }
+}
+
+function checkTimingAndPauses(story, wpm, findings) {
+  let speechSec = 0;
+  let pauseSec = 0;
+
+  for (const beat of story.beats) {
+    const words = beat.spoken.trim().split(/\s+/).length;
+    speechSec += (60 * words) / wpm;
+    pauseSec += Number(beat.pause) || 0;
+
+    if (beat.pause > 8) {
+      findings.push({
+        rule: "timing-pause-mismatch",
+        severity: "warn",
+        beatId: beat.id,
+        message: `Unusually long pause (${beat.pause}s) on beat "${beat.id}".`,
+      });
+    }
+  }
+
+  const estimatedSeconds = Math.round(speechSec + pauseSec);
+  const target = story.targetSeconds;
+  const driftRatio = (estimatedSeconds - target) / target;
+  const driftPct = Math.round(driftRatio * 100);
+
+  if (Math.abs(driftRatio) > 0.25) {
+    findings.push({
+      rule: "timing-pause-mismatch",
+      severity: "error",
+      beatId: null,
+      message: `Estimated duration (${estimatedSeconds}s at ${wpm} wpm) ${driftPct > 0 ? "exceeds" : "undershoots"} targetSeconds (${target}s) by ${Math.abs(driftPct)}% (>25% limit).`,
+    });
+  } else if (Math.abs(driftRatio) > 0.15) {
+    findings.push({
+      rule: "timing-pause-mismatch",
+      severity: "warn",
+      beatId: null,
+      message: `Estimated duration (${estimatedSeconds}s at ${wpm} wpm) drifts from targetSeconds (${target}s) by ${driftPct > 0 ? "+" : ""}${driftPct}%.`,
+    });
+  }
+
+  if (Number.isFinite(story.previewSpeed) && story.previewSpeed > 0 && story.previewSpeed < 1) {
+    const effectiveSec = Math.round(speechSec / story.previewSpeed + pauseSec);
+    const effDrift = (effectiveSec - target) / target;
+    if (effDrift > 0.15 && Math.abs(driftRatio) <= 0.15) {
+      findings.push({
+        rule: "timing-pause-mismatch",
+        severity: "warn",
+        beatId: null,
+        message: `previewSpeed=${story.previewSpeed} stretches effective playback to ${effectiveSec}s (+${Math.round(effDrift * 100)}% over ${target}s target).`,
+      });
+    }
+  }
+
+  return { estimatedSeconds, targetSeconds: target, driftPct };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Main Audit Entrypoint & Formatter
+// ---------------------------------------------------------------------------
+
+export function auditCoherence(story, opts = {}) {
+  const t0 = performance.now();
+  const wpm = Number(opts.wpm ?? 135);
+  const findings = [];
+
+  let visuals = null;
+  if (opts.visualsCode) {
+    try {
+      visuals = runVisualsSandbox(opts.visualsCode, story, wpm);
+    } catch (err) {
+      findings.push({
+        rule: "visuals-runtime-error",
+        severity: "error",
+        beatId: null,
+        message: `Failed to execute visuals.js in headless sandbox: ${err.message}`,
+      });
+    }
+  }
+
+  const externalSourceTexts = opts.externalSourceTexts || [];
+
+  checkCardinality(story, visuals, findings);
+  const prematureKeys = checkPrematureReveal(story, visuals, findings);
+  checkSpokenVisualNumberDrift(story, visuals, prematureKeys, findings);
+  checkSourceFactGuard(story, externalSourceTexts, findings);
+  checkVerbatimScriptOnSlide(story, visuals, findings);
+  checkOptionVsVisual(story, visuals, findings);
+  checkConceptDensity(story, visuals, findings);
+  const timing = checkTimingAndPauses(story, wpm, findings);
+
+  const elapsedMs = Number((performance.now() - t0).toFixed(2));
+  const errors = findings.filter((f) => f.severity === "error");
+  const warnings = findings.filter((f) => f.severity === "warn");
+
+  return {
+    title: story.title,
+    ok: errors.length === 0,
+    elapsedMs,
+    timing,
+    visualsMode: visuals ? visuals.mode : "none",
+    errorCount: errors.length,
+    warningCount: warnings.length,
+    findings,
+  };
+}
+
+export function formatCoherenceReport(result) {
+  const status = result.ok ? "PASS" : "FAIL";
+  const lines = [
+    `[${status}] ${result.title} — ${result.errorCount} error(s), ${result.warningCount} warning(s) (${result.timing.estimatedSeconds}s / ${result.timing.targetSeconds}s target, ${result.elapsedMs} ms, visuals=${result.visualsMode})`,
+  ];
+  for (const f of result.findings) {
+    const tag = f.severity.toUpperCase().padEnd(5);
+    const loc = f.beatId ? `[${f.beatId}]` : "[story]";
+    lines.push(`  ${tag} ${loc} (${f.rule}) ${f.message}`);
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// 6. CLI Runner
+// ---------------------------------------------------------------------------
+
+function parseArgs(argv) {
+  const args = { storyPath: null, visualsPath: null, sourcePaths: [], wpm: 135, json: false, strict: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--visuals") args.visualsPath = argv[++i];
+    else if (a === "--sources") {
+      while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+        args.sourcePaths.push(argv[++i]);
+      }
+    } else if (a === "--wpm") args.wpm = Number(argv[++i]);
+    else if (a === "--json") args.json = true;
+    else if (a === "--strict") args.strict = true;
+    else if (!a.startsWith("--") && !args.storyPath) args.storyPath = a;
+  }
+  return args;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const args = parseArgs(process.argv.slice(2));
+  if (!args.storyPath) {
+    console.error(
+      "Usage: node skills/story-architecture/scripts/check-coherence.mjs <story.json> [--visuals <visuals.js>] [--sources <file.md> ...] [--wpm 135] [--json] [--strict]",
+    );
+    process.exit(2);
+  }
+
+  const storyDir = path.dirname(path.resolve(args.storyPath));
+  const story = JSON.parse(fs.readFileSync(args.storyPath, "utf8"));
+
+  const visualsPath =
+    args.visualsPath || (fs.existsSync(path.join(storyDir, "visuals.js")) ? path.join(storyDir, "visuals.js") : null);
+  const visualsCode = visualsPath ? fs.readFileSync(visualsPath, "utf8") : null;
+
+  const sourcePaths = args.sourcePaths.length
+    ? args.sourcePaths
+    : fs.existsSync(path.join(storyDir, "sources.md"))
+      ? [path.join(storyDir, "sources.md")]
+      : [];
+  const externalSourceTexts = sourcePaths.map((p) => ({
+    path: p,
+    text: fs.readFileSync(p, "utf8"),
+  }));
+
+  const result = auditCoherence(story, { visualsCode, externalSourceTexts, wpm: args.wpm });
+
+  if (args.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(formatCoherenceReport(result));
+  }
+
+  if (!result.ok || (args.strict && result.warningCount > 0)) {
+    process.exitCode = 1;
+  }
+}

@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { auditCoherence, formatCoherenceReport } from "./check-coherence.mjs";
 function requireThat(ok, msg) {
   if (!ok) throw Error(msg);
 }
@@ -136,26 +138,85 @@ if (
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
   try {
-    const [file, out, talk] = process.argv.slice(2);
+    const argv = process.argv.slice(2);
+    const positional = [];
+    let coherence = false;
+    let strict = false;
+    let json = false;
+    let visualsPath = null;
+    const sourcePaths = [];
+    for (let i = 0; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === "--coherence") coherence = true;
+      else if (a === "--strict") strict = true;
+      else if (a === "--json") json = true;
+      else if (a === "--visuals") visualsPath = argv[++i];
+      else if (a === "--sources") {
+        while (i + 1 < argv.length && !argv[i + 1].startsWith("--"))
+          sourcePaths.push(argv[++i]);
+      } else positional.push(a);
+    }
+    const [file, out, talk] = positional;
     const s = JSON.parse(fs.readFileSync(file, "utf8")),
       wpm = Number(process.env.WPM ?? 135);
     const md = rehearse(s, wpm);
     if (talk && (fs.existsSync(talk) || talk === out))
       throw Error("Choose a new speech file");
-    if (out) fs.writeFileSync(out, md, { flag: "wx" });
-    if (talk)
-      fs.writeFileSync(
-        talk,
-        ["# " + s.title, ...s.beats.map((b) => b.spoken)].join("\n\n") + "\n",
-        { flag: "wx" },
-      );
-    console.log(
-      "Structure valid.",
-      check(s, wpm),
-      "seconds estimated.",
-      s.open.length,
-      "open issues.",
-    );
+    let coherenceResult = null;
+    if (coherence) {
+      const storyDir = path.dirname(path.resolve(file));
+      const resolvedVisuals =
+        visualsPath ||
+        (fs.existsSync(path.join(storyDir, "visuals.js"))
+          ? path.join(storyDir, "visuals.js")
+          : null);
+      const visualsCode = resolvedVisuals
+        ? fs.readFileSync(resolvedVisuals, "utf8")
+        : null;
+      const resolvedSources = sourcePaths.length
+        ? sourcePaths
+        : fs.existsSync(path.join(storyDir, "sources.md"))
+          ? [path.join(storyDir, "sources.md")]
+          : [];
+      const externalSourceTexts = resolvedSources.map((p) => ({
+        path: p,
+        text: fs.readFileSync(p, "utf8"),
+      }));
+      coherenceResult = auditCoherence(s, {
+        visualsCode,
+        externalSourceTexts,
+        wpm,
+      });
+      if (
+        !coherenceResult.ok ||
+        (strict && coherenceResult.warningCount > 0)
+      ) {
+        if (json) console.log(JSON.stringify(coherenceResult, null, 2));
+        else console.error(formatCoherenceReport(coherenceResult));
+        process.exitCode = 1;
+      }
+    }
+    if (!process.exitCode) {
+      if (out) fs.writeFileSync(out, md, { flag: "wx" });
+      if (talk)
+        fs.writeFileSync(
+          talk,
+          ["# " + s.title, ...s.beats.map((b) => b.spoken)].join("\n\n") + "\n",
+          { flag: "wx" },
+        );
+      if (coherence && json) {
+        console.log(JSON.stringify(coherenceResult, null, 2));
+      } else {
+        console.log(
+          "Structure valid.",
+          check(s, wpm),
+          "seconds estimated.",
+          s.open.length,
+          "open issues.",
+        );
+        if (coherence) console.log(formatCoherenceReport(coherenceResult));
+      }
+    }
   } catch (e) {
     console.error(e.message);
     process.exitCode = 1;
