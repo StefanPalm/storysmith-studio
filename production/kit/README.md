@@ -19,6 +19,7 @@ You need Node 20 or later, `npm install`, `npx playwright install chromium`, ffm
 | `stage.js`             | `film({ frames, shots, act, light, grade })`. Every frame averages many samples over the lens, the shutter and the lights, so focus, motion and shadows are soft. Hair and cloth settle afresh at each cut (`lagFrom`). `haze` makes light visible in the air |
 | `foley.py`             | Synthesised steps, wood, cloth, breath, glass, rain, ice, piano, hum, strings and rooms. `Mix` ducks under the voice, prints what is loudest each second and checks that hits land on their cue                                                               |
 | `render.mjs`           | Contact sheets, stills, storyboards, two checks and the finished picture. Run it without arguments for help                                                                                                                                                   |
+| `render-canvas.mjs`    | Deterministic 1920×1080 Canvas2D / HTML short-film renderer (`window.renderFrame(t)`) with `yuv420p` TV-range H.264 encoding, optional stereo AAC audio muxing, and a Canvas-composited 12-frame blind-critic contact sheet (no `ffmpeg` `drawtext` required) |
 | `critic.md`            | The brief for a first-time viewer. See [the critic](#the-critic). `critic-board.md` is the one for a character or 3D storyboard; `critic-graphic.md` is the blind graphic-design rubric for non-character business, tech and strategy talks                   |
 
 The worked example is [The Little Step](../little-step/README.md): `film.js` (shots and acting), `set.js` (the place) and `score.py` (sound). Copy its shape, not its story, room or people. The cast is a starting point too: change it until it belongs to this speaker's story.
@@ -92,3 +93,21 @@ Send the critic [critic.md](critic.md), that folder, `story.json` and `timing.js
 Two rounds are standard. Add a third for work that really matters. Stop when the rounds are used up, not when a critic says `DONE`: a hard critic may never say it. In a nine-round trial, visible faults fell from 15 to 7 to 4 in the first three rounds. After that the count went up and down without settling.
 
 The critic sees still frames. It cannot judge motion or hear sound. `--jumps` finds parts that teleport and the `Mix` report shows what lands on its cue, but only a person watching and listening can say how it feels.
+
+## Short Film Mode (`render-canvas.mjs`)
+
+For a standalone 60–90 second async short film drawn in Canvas2D or self-contained HTML (zero slide chrome, one continuous visual world, 12–20 timed visual morphs per minute):
+
+1. **Validate the script preset:** `node skills/story-architecture/scripts/check.mjs projects/NAME/story.json --mode short-film` enforces the `<= 185` spoken word ceiling, at least one deliberate pause (`>= 0.8s`), and zero slide-chrome tokens in visual directions.
+2. **Synthesize narration first:** `preview/voice.py` writes `track.wav` and `timing.json` including film-absolute sentence boundaries (`sentences: [{ text, start, end, duration }]`). Choreograph every visual morph in `window.renderFrame(t)` against those timestamps.
+3. **Score and duck the room:** Build atmosphere, tactile hits and tonal cues in `foley.py`. Use `m.voice('track.wav', duck=0.55)` (in the `0.55–0.65` range so speech stays unmistakably forward) and carve a pre-reveal drop with `m.hush(start, end, depth=0.1)` right before the central turn so the reveal lands in near-silence.
+4. **Render the contact sheet and film:**
+
+```sh
+npm run render:canvas -- projects/NAME/film.html \
+  --duration 77 --fps 30 --audio build/NAME/mix.wav \
+  --out build/NAME/film.mp4 --sheet build/NAME/critic-sheet.jpg
+```
+
+`render-canvas.mjs` pipes frames to `ffmpeg` with `-vf format=yuv420p -color_range tv -crf 20` (avoiding `yuvj420p` bloat and ensuring QuickTime/browser compatibility) and composites the 12-frame contact sheet with crisp timestamp badges directly in HTML Canvas so it never depends on `ffmpeg` having `libfreetype`/`drawtext`. Run at least one blind-critic pass on `--sheet` and one repair round before final delivery.
+
