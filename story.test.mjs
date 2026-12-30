@@ -183,3 +183,92 @@ test("offered lines need a label and must differ from the original and each othe
     assert.throws(() => check(s), /option/i);
   }
 });
+
+test("look-kit exports all four looks with offline tokens and markup", async () => {
+  const src = read("production/kit/look-kit.js");
+  const {
+    LOOKS,
+    getLook,
+    lookCSS,
+    applyLook,
+    stageShell,
+    grainSVG,
+    gridSVG,
+    drawCanvasAtmosphere,
+  } = await import(
+    `data:text/javascript;base64,${Buffer.from(src, "utf8").toString("base64")}`
+  );
+
+  const expectedIds = ["editorial", "obsidian", "studio", "swiss"];
+  assert.deepEqual(Object.keys(LOOKS).sort(), expectedIds);
+  assert.equal(typeof applyLook, "function");
+  assert.equal(typeof drawCanvasAtmosphere, "function");
+  assert.throws(() => getLook("missing"), /Unknown look/);
+
+  const requiredTokens = [
+    "name",
+    "mode",
+    "bg",
+    "bgGradient",
+    "surface",
+    "ink",
+    "inkMuted",
+    "line",
+    "accent",
+    "secondary",
+    "danger",
+    "warn",
+    "ok",
+    "fontDisplay",
+    "fontBody",
+    "fontMono",
+  ];
+  const assertOffline = (markup) => {
+    const withoutXmlns = markup.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+    assert(
+      !/https?:\/\/|@import|<link\b/i.test(withoutXmlns),
+      "Unexpected external URL or CDN reference",
+    );
+  };
+
+  const grain = grainSVG("test-grain");
+  assert(
+    grain.includes("<svg") &&
+      grain.includes('id="test-grain"') &&
+      grain.includes("feTurbulence"),
+  );
+  assertOffline(grain);
+
+  for (const id of expectedIds) {
+    const look = getLook(id);
+    for (const token of requiredTokens) {
+      assert.equal(typeof look[token], "string");
+      assert(look[token].trim().length > 0, `${id}.${token} must be non-empty`);
+    }
+    const css = lookCSS(look);
+    assert(
+      css.includes("--lk-bg:") &&
+        css.includes("--lk-accent:") &&
+        css.includes("--lk-font-display:"),
+    );
+    assertOffline(css);
+
+    const grid = gridSVG(look);
+    if (look.showGrid) {
+      assert(grid.includes("<svg") && grid.includes("<line"));
+      assertOffline(grid);
+    } else {
+      assert.equal(grid, "");
+    }
+
+    const shell = stageShell(look, {
+      kicker: "01 / OPENING",
+      content: '<h1 class="lk-display">Clear signal</h1>',
+    });
+    assert(shell.includes('class="lk-stage"'));
+    assert(shell.includes('class="lk-kicker"') && shell.includes("01 / OPENING"));
+    assert(shell.includes("Clear signal"));
+    assert(shell.includes(`lk-grain-${id}`));
+    assertOffline(shell);
+  }
+});

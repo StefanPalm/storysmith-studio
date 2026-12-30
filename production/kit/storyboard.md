@@ -8,12 +8,12 @@ Settle the words first. Pictures are made for words that stay.
 
 Do not default every talk to one dark keynote look regardless of room or message. Route the recommended look to the audience, occasion and message, and pick two genuinely different alternatives. If the speaker has already said how it should look, that is the recommendation.
 
-For non-character talks, start by matching the room across four modern look directions—any custom style or [Lit 3D film](look-3d.md) remains equally open when the story calls for it:
+For non-character business, tech, or strategy talks, follow [the Modern Look Kit](look-kit-spec.md) and import its offline design primitives from `/kit/look-kit.js`, matching the room across four built-in modern look directions—any custom style or [Lit 3D film](look-3d.md) remains equally open when the story calls for it:
 
-- **Obsidian Keynote** — product, tech or strategy conviction: deep dark stage, cool directional key light, tight neo-grotesk type and subtle film grain.
-- **Editorial Poster** — essays, reflections or leadership narratives: warm archival paper ground, high-contrast serif display, restrained print ink accents and tactile grain.
-- **Kinetic Swiss** — engineering, metrics or architecture clarity: gallery chalk ground, visible 12-column grid, crisp rules, square geometry and one high-signal accent.
-- **Warm Studio Light** — workshops, onboarding or customer rooms: sunlit warm alabaster wash, soft porcelain elevation and calm, approachable contrast.
+- **Obsidian Keynote** (`obsidian`) — product, tech or strategy conviction: deep dark stage, cool directional key light, tight neo-grotesk type and subtle film grain.
+- **Editorial Poster** (`editorial`) — essays, reflections or leadership narratives: warm archival paper ground, high-contrast serif display, restrained print ink accents and tactile grain.
+- **Kinetic Swiss** (`swiss`) — engineering, metrics or architecture clarity: gallery chalk ground, visible 12-column grid, crisp rules, square geometry and one high-signal accent.
+- **Warm Studio Light** (`studio`) — workshops, onboarding or customer rooms: sunlit warm alabaster wash, soft porcelain elevation and calm, approachable contrast.
 
 Hold every look to the same modern graphic craft standards:
 
@@ -44,7 +44,7 @@ A story sheet is six pictures of the speaker's own story in one image, two rows 
 
 If you can start other agents, let one draw each look. Give it the look's description, the story, the cuts and this file.
 
-Keep each look in `projects/NAME/looks/LOOK/`. Draw it as a web page with SVG, canvas, CSS, shaders or three.js, which is imported as `three`. The people and hands of the 3D kit can be used in any look, from `/kit/people.js`. The page lists the cuts and draws the one it is asked for:
+Keep each look in `projects/NAME/looks/LOOK/`. Draw it as a web page with SVG, canvas, CSS, shaders or three.js, which is imported as `three`. The people and hands of the 3D kit can be used in any look, from `/kit/people.js`. For non-character business, tech, or strategy talks, import the offline tokens, atmosphere, grain and grid helpers from `/kit/look-kit.js` (see [the Modern Look Kit](look-kit-spec.md)). The page lists the cuts and draws the one it is asked for:
 
 ```html
 <body style="margin: 0; background: #f3eee2">
@@ -79,7 +79,7 @@ That writes the pictures and `sheet.jpg`. Make 3D film with [its own guide](look
    node production/kit/draw.mjs projects/NAME/looks/LOOK/page.html --board projects/NAME/board
    ```
 
-6. Give the finished storyboard to one fresh critic, a new agent that has seen neither the pictures nor the code. Send [critic-board.md](critic-board.md) and a folder with the pictures, `board.json`, `sheet.jpg` and `story.json`. Nothing about your intentions. For non-character graphic talks, also audit spoken-vs-visual count and structure fidelity, one-third-scale legibility, absence of corporate slide chrome and cross-frame semantic color consistency. Make the one change that would lift the first impression most, repair every `BLOCKER` and `VISIBLE` fault, and look at each repair yourself.
+6. Give the finished storyboard to one fresh critic, a new agent that has seen neither the pictures nor the code. Send [critic-board.md](critic-board.md) for character or 3D narrative storyboards, or [critic-graphic.md](critic-graphic.md) for non-character business, tech, or strategy talks (which audits spoken-vs-visual count and structure fidelity, one-third-scale legibility, absence of corporate slide chrome and cross-frame semantic color consistency), together with a folder containing the pictures, `board.json`, `sheet.jpg` and `story.json`. Nothing about your intentions. Make the one change that would lift the first impression most, repair every `BLOCKER` and `VISIBLE` fault, and look at each repair yourself.
 7. Play the single file and check that each picture lands with its sentence.
 
 `projects/NAME/board` always holds the look the speaker has now. If they choose another sheet, draw every cut in that look and write it there. Reloading the playback shows it.
