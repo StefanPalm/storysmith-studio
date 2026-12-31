@@ -12,6 +12,11 @@ import {
   checkArtifactContract,
 } from "./skills/story-architecture/scripts/check-coherence.mjs";
 import {
+  auditDataBinding,
+  auditDatasetIntegrity,
+  runSelfTest as runDataBindingSelfTest,
+} from "./skills/story-architecture/scripts/check-data-binding.mjs";
+import {
   parseArgs as parseRenderCanvasArgs,
   buildPageUrl,
   selectSheetTimestamps,
@@ -993,3 +998,456 @@ test("coreContract helpers verify locked facts, catch numeric drift, and lock so
   );
   assert.equal(inferredCheck.ok, true);
 });
+
+// ---------------------------------------------------------------------------
+// Layer 2: Cinematic Data Choreography (story-charts.js) & Data-Binding Guard
+// ---------------------------------------------------------------------------
+
+function makeMockCanvas2D() {
+  const ops = [];
+  const fonts = [];
+  const texts = [];
+  const gradient = { addColorStop() {} };
+  let currentFont = "";
+  const ctx = {
+    get font() {
+      return currentFont;
+    },
+    set font(v) {
+      currentFont = String(v);
+      fonts.push(currentFont);
+    },
+    fillStyle: "#000",
+    strokeStyle: "#000",
+    lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
+    globalAlpha: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    save() {
+      ops.push("save");
+    },
+    restore() {
+      ops.push("restore");
+    },
+    beginPath() {
+      ops.push("beginPath");
+    },
+    closePath() {
+      ops.push("closePath");
+    },
+    moveTo(x, y) {
+      ops.push(`M:${Math.round(x)},${Math.round(y)}`);
+    },
+    lineTo(x, y) {
+      ops.push(`L:${Math.round(x)},${Math.round(y)}`);
+    },
+    quadraticCurveTo(cpx, cpy, x, y) {
+      ops.push(`Q:${Math.round(cpx)},${Math.round(cpy)},${Math.round(x)},${Math.round(y)}`);
+    },
+    arc(x, y, r) {
+      ops.push(`A:${Math.round(x)},${Math.round(y)},${Math.round(r)}`);
+    },
+    arcTo(x1, y1, x2, y2, r) {
+      ops.push(`AT:${Math.round(x1)},${Math.round(y1)},${Math.round(x2)},${Math.round(y2)},${Math.round(r)}`);
+    },
+    bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) {
+      ops.push(`B:${Math.round(cp1x)},${Math.round(cp1y)},${Math.round(cp2x)},${Math.round(cp2y)},${Math.round(x)},${Math.round(y)}`);
+    },
+    translate(x, y) {
+      ops.push(`TR:${Math.round(x)},${Math.round(y)}`);
+    },
+    scale(x, y) {
+      ops.push(`SC:${Math.round(x * 100)},${Math.round(y * 100)}`);
+    },
+    rotate(a) {
+      ops.push(`RO:${Math.round(a * 100)}`);
+    },
+    clearRect(x, y, w, h) {
+      ops.push(`CR:${Math.round(x)},${Math.round(y)},${Math.round(w)},${Math.round(h)}`);
+    },
+    rect(x, y, w, h) {
+      ops.push(`R:${Math.round(x)},${Math.round(y)},${Math.round(w)},${Math.round(h)}`);
+    },
+    clip() {
+      ops.push("clip");
+    },
+    fill() {
+      ops.push("fill");
+    },
+    stroke() {
+      ops.push("stroke");
+    },
+    fillRect(x, y, w, h) {
+      ops.push(`FR:${Math.round(x)},${Math.round(y)},${Math.round(w)},${Math.round(h)}`);
+    },
+    strokeRect(x, y, w, h) {
+      ops.push(`SR:${Math.round(x)},${Math.round(y)},${Math.round(w)},${Math.round(h)}`);
+    },
+    fillText(t, x, y) {
+      const s = String(t);
+      texts.push(s);
+      ops.push(`T:${s}@${Math.round(x)},${Math.round(y)}`);
+    },
+    measureText(t) {
+      const m = /(\d+(?:\.\d+)?)px/.exec(currentFont);
+      const px = m ? Number(m[1]) : 24;
+      return { width: String(t).length * px * 0.58 };
+    },
+    setLineDash(arr) {
+      ops.push(`D:${arr.join(",")}`);
+    },
+    createLinearGradient() {
+      return gradient;
+    },
+    createRadialGradient() {
+      return gradient;
+    },
+    drawImage() {
+      ops.push("drawImage");
+    },
+  };
+  return { ctx, ops, fonts, texts };
+}
+
+function makeSampleChartData() {
+  return {
+    units: { latency: "ms" },
+    services: [
+      { id: "edge", name: "edge-api", junP50: 42, sepP50: 40, junP99: 155, sepP99: 1860, spotlight: true },
+      { id: "billing", name: "billing", junP50: 56, sepP50: 53, junP99: 192, sepP99: 181 },
+      { id: "search", name: "search", junP50: 48, sepP50: 46, junP99: 168, sepP99: 161 },
+      { id: "media", name: "media", junP50: 64, sepP50: 62, junP99: 215, sepP99: 205 },
+    ],
+    traces: {
+      outlier: {
+        traceId: "TR-9042",
+        totalMs: 1860,
+        lockWaitMs: 1412,
+        dbQueryMs: 448,
+        queuedWorkers: 18,
+      },
+      cloudCount: 120,
+    },
+    timeline: [
+      { week: 1, label: "W1", p99: 155 },
+      { week: 4, label: "W4", p99: 420 },
+      { week: 8, label: "W8", p99: 1860 },
+      { week: 10, label: "W10", p99: 148 },
+      { week: 12, label: "W12", p99: 148 },
+    ],
+    counterfactual: {
+      splitIndex: 2,
+      timeoutThresholdMs: 2000,
+      reclaimedHoursPerQuarter: 312,
+      months: [
+        { label: "JUL", actual: 420, unpatched: 420, bandLow: 420, bandHigh: 420 },
+        { label: "AUG", actual: 1120, unpatched: 1120, bandLow: 1120, bandHigh: 1120 },
+        { label: "SEP", actual: 1860, unpatched: 1860, bandLow: 1860, bandHigh: 1860 },
+        { label: "OCT", actual: 148, unpatched: 2240, bandLow: 2050, bandHigh: 2490 },
+        { label: "DEC", actual: 146, unpatched: 3020, bandLow: 2740, bandHigh: 3420 },
+      ],
+    },
+    summary: {
+      fleetMeanP50DeltaPct: 4.0,
+      spotlightSepP99Ms: 1860,
+      postFixP99Ms: 148,
+      peakDropPct: 92.04,
+      reclaimedHoursPerQuarter: 312,
+    },
+  };
+}
+
+test("story-charts.js exports 5 offline primitives, integrates all 4 looks, enforces legibility floor, and draws deterministically", async () => {
+  const lookSrc = read("production/kit/look-kit.js");
+  const chartSrc = read("production/kit/story-charts.js");
+  assert(!/https?:\/\//i.test(chartSrc), "story-charts.js must be 100% offline with zero remote URLs");
+
+  const lookKit = await import(
+    "data:text/javascript;base64," + Buffer.from(lookSrc, "utf8").toString("base64")
+  );
+  const charts = await import(
+    "data:text/javascript;base64," + Buffer.from(chartSrc, "utf8").toString("base64")
+  );
+
+  const primitiveNames = [
+    "morphBars",
+    "slopeShift",
+    "zoomOutlier",
+    "annotatedTimeline",
+    "counterfactualSplit",
+  ];
+  for (const name of primitiveNames) {
+    assert.equal(typeof charts[name], "function", `missing primitive export: ${name}`);
+    assert.equal(charts.PRIMITIVES[name], charts[name]);
+    assert(charts.PRIMITIVE_META.some((m) => m.id === name && m.label));
+  }
+  assert(charts.LEGIBILITY.MIN_META_PX >= 24);
+  assert(charts.LEGIBILITY.MIN_LABEL_PX >= 28);
+
+  // parseCSV helper
+  const rows = charts.parseCSV("service,p99\nedge-api,1860\nbilling,181\n");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].service, "edge-api");
+  assert.equal(rows[0].p99, 1860);
+
+  const sampleData = makeSampleChartData();
+  const lookNames = ["obsidian", "editorial", "swiss", "studio"];
+
+  for (const lookId of lookNames) {
+    const look = lookKit.LOOKS[lookId];
+    assert(look, `missing look ${lookId}`);
+    const resolved = charts.resolveLook(look);
+    assert(resolved.accent);
+    assert(resolved.ink);
+    assert(resolved.sem.warn);
+
+    for (const name of primitiveNames) {
+      const a = makeMockCanvas2D();
+      const b = makeMockCanvas2D();
+      charts[name](a.ctx, look, sampleData, { progress: 0.85, timeSec: 4.5 });
+      charts[name](b.ctx, look, sampleData, { progress: 0.85, timeSec: 4.5 });
+
+      assert(a.ops.length > 20, `${name} (${lookId}) should draw meaningful primitives`);
+      assert.deepEqual(a.ops, b.ops, `${name} (${lookId}) must draw deterministically`);
+
+      // Every ctx.font call must respect the >= 24px 1/3-scale legibility floor
+      for (const f of a.fonts) {
+        const m = /(\d+(?:\.\d+)?)px/.exec(f);
+        assert(m, `font spec missing px size: ${f}`);
+        assert(
+          Number(m[1]) >= charts.LEGIBILITY.MIN_META_PX,
+          `${name} (${lookId}) violated legibility floor with font "${f}"`,
+        );
+      }
+    }
+  }
+
+  // Targeted visual lesson assertions
+  const slopeRec = makeMockCanvas2D();
+  charts.slopeShift(slopeRec.ctx, lookKit.LOOKS.editorial, sampleData, { progress: 0.9 });
+  assert(slopeRec.texts.some((t) => t.includes("SCALE BREAK")), "slopeShift should draw dual-band SCALE BREAK");
+
+  const zoomRec = makeMockCanvas2D();
+  charts.zoomOutlier(zoomRec.ctx, lookKit.LOOKS.obsidian, sampleData, { progress: 0.92 });
+  assert(zoomRec.texts.some((t) => t.includes("LOCK")), "zoomOutlier should draw LOCK barrier");
+  assert(zoomRec.texts.some((t) => t.includes("TR-9042")), "zoomOutlier should label outlier trace ID");
+
+  const timelineRec = makeMockCanvas2D();
+  charts.annotatedTimeline(timelineRec.ctx, lookKit.LOOKS.swiss, sampleData, { progress: 1.0 });
+  assert(timelineRec.texts.some((t) => t.includes("W12")), "annotatedTimeline must render final W12 milestone at progress=1");
+
+  const cfRec = makeMockCanvas2D();
+  charts.counterfactualSplit(cfRec.ctx, lookKit.LOOKS.studio, sampleData, { progress: 0.95 });
+  assert(cfRec.texts.some((t) => t.includes("312")), "counterfactualSplit should display reclaimed hours");
+  assert(cfRec.texts.some((t) => t.includes("TIMEOUT")), "counterfactualSplit should mark timeout cliff");
+});
+
+test("check-data-binding.mjs passes 6-case adversarial self-test and validates generic rollups", () => {
+  const res = runDataBindingSelfTest();
+  assert.equal(res.ok, true);
+  assert.equal(res.cases.length, 6);
+  for (const c of res.cases) {
+    assert.equal(c.actualOk, c.expectedOk, `self-test case failed: ${c.name} (${c.detail})`);
+  }
+  const unitCase = res.cases.find((c) => c.name.includes("unit mismatch"));
+  assert(unitCase && unitCase.detail.includes("Unit mismatch"), `expected explicit Unit mismatch diagnostic, got: ${unitCase?.detail}`);
+
+  // Generic rollups audit catches tampered aggregate
+  const cleanGeneric = {
+    metrics: [{ v: 10 }, { v: 20 }, { v: 30 }],
+    summary: { total: 60, avg: 20 },
+    rollups: [
+      { source: "metrics", field: "v", op: "sum", path: "summary.total" },
+      { source: "metrics", field: "v", op: "mean", path: "summary.avg" },
+    ],
+    bindings: [{ id: "total", path: "summary.total", unit: "count", tolerance: 0 }],
+  };
+  assert.equal(auditDatasetIntegrity(cleanGeneric).failures.length, 0);
+
+  const tamperedGeneric = structuredClone(cleanGeneric);
+  tamperedGeneric.summary.total = 75;
+  const badIntegrity = auditDatasetIntegrity(tamperedGeneric);
+  assert(badIntegrity.failures.some((e) => e.name === "summary.total"));
+});
+
+test("check.mjs --data binds claims & rollups, supports --help and combined flags, and stays backwards-compatible", () => {
+  const helpOut = execFileSync(
+    process.execPath,
+    ["skills/story-architecture/scripts/check.mjs", "--help"],
+    { encoding: "utf8" },
+  );
+  assert(helpOut.includes("--data <data.json>"));
+
+  const tmpDir = fs.mkdtempSync("/tmp/storysmith-data-guard-");
+  try {
+    const dataObj = {
+      services: [
+        { id: "edge", name: "edge-api", junP50: 50, sepP50: 48, junP99: 150, sepP99: 1860, spotlight: true },
+        { id: "core", name: "core-api", junP50: 50, sepP50: 48, junP99: 180, sepP99: 174 },
+      ],
+      summary: {
+        serviceCount: 2,
+        fleetMeanP50DeltaPct: -4.0,
+        spotlightSepP99Ms: 1860,
+        postFixP99Ms: 148,
+        peakDropPct: 92.04,
+      },
+      bindings: [
+        { id: "svc-count", path: "summary.serviceCount", unit: "count", tolerance: 0 },
+        { id: "p50-delta", path: "summary.fleetMeanP50DeltaPct", abs: true, unit: "%", tolerance: 0.1 },
+        { id: "peak-p99", path: "summary.spotlightSepP99Ms", unit: "ms", tolerance: 0 },
+        { id: "post-p99", path: "summary.postFixP99Ms", unit: "ms", tolerance: 0 },
+        { id: "peak-drop", path: "summary.peakDropPct", unit: "%", tolerance: 0.5 },
+      ],
+    };
+
+    const storyObj = {
+      version: 1,
+      approved: false,
+      title: "Tail latency bound test",
+      audience: "Platform engineers",
+      before: "Teams trust median latency dashboards.",
+      after: "Teams gate deploys on tail latency.",
+      resistance: "Median p50 looks green.",
+      success: "Tail latency cap adopted.",
+      reason: "Averages hide blocking tail spikes.",
+      targetSeconds: 15,
+      open: [],
+      choice: "direct",
+      routes: [
+        {
+          id: "direct",
+          opening: "Open with calm medians.",
+          turn: "Reveal the tail outlier.",
+          close: "Show verified recovery.",
+          tradeoff: "Immediate proof over suspense.",
+        },
+      ],
+      sources: [
+        { id: "d1", locator: "data.json", evidence: "2 services improved 4% on median; peak p99 1,860 ms dropped 92% to 148 ms.", limit: "Two services." },
+      ],
+      beats: [
+        {
+          id: "b1",
+          chapter: "Calm",
+          cue: "Calm averages hide the tail.",
+          visual: "Two service bars hold steady.",
+          delivery: "Steady, measured pace.",
+          effect: "Creates contrast before the spike.",
+          spoken: "Across 2 services median latency improved 4%, while peak tail latency hit 1,860 ms.",
+          sources: ["d1"],
+          dependsOn: [],
+          pause: 1.5,
+        },
+        {
+          id: "b2",
+          chapter: "Fix",
+          cue: "Show the verified drop.",
+          visual: "Tail curve drops cleanly.",
+          delivery: "Clear and grounded.",
+          effect: "Lands the verified payoff.",
+          spoken: "After the patch, tail latency fell 92% down to 148 ms.",
+          sources: ["d1"],
+          dependsOn: ["b1"],
+          pause: 1.5,
+        },
+      ],
+    };
+
+    const dataPath = `${tmpDir}/data.json`;
+    const storyPath = `${tmpDir}/story.json`;
+    const visualsPath = `${tmpDir}/visuals.js`;
+    fs.writeFileSync(dataPath, JSON.stringify(dataObj, null, 2));
+    fs.writeFileSync(storyPath, JSON.stringify(storyObj, null, 2));
+    fs.writeFileSync(
+      visualsPath,
+      "function illustrate(ctx, beat) { ctx.fillText(beat.id === 'b1' ? '1,860 ms · 4%' : '148 ms · 92%', 100, 100); }\n",
+    );
+
+    // 1. Clean pass with --data --json
+    const jsonOut = execFileSync(
+      process.execPath,
+      ["skills/story-architecture/scripts/check.mjs", storyPath, "--data", dataPath, "--json"],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(jsonOut);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.matchedCount, parsed.totalClaims);
+    assert(parsed.totalClaims >= 5);
+
+    // 2. Combined --mode short-film --coherence --data --json works seamlessly
+    const comboOut = execFileSync(
+      process.execPath,
+      [
+        "skills/story-architecture/scripts/check.mjs",
+        storyPath,
+        "--mode",
+        "short-film",
+        "--coherence",
+        "--visuals",
+        visualsPath,
+        "--data",
+        dataPath,
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    const combo = JSON.parse(comboOut);
+    assert.equal(combo.dataBinding.ok, true);
+    assert.equal(combo.coherence.ok, true);
+    assert.equal(combo.shortFilm.ok, true);
+
+    // 3. Rounding overflow (92% -> 93%) fails cleanly
+    const driftStory = structuredClone(storyObj);
+    driftStory.beats[1].spoken = "After the patch, tail latency fell 93% down to 148 ms.";
+    const driftPath = `${tmpDir}/story-drift.json`;
+    fs.writeFileSync(driftPath, JSON.stringify(driftStory, null, 2));
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          ["skills/story-architecture/scripts/check.mjs", driftPath, "--data", dataPath],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      (err) => err.status !== 0 && /Numeric drift/.test(err.stdout || err.stderr),
+    );
+
+    // 4. Unit mismatch (148 ms -> 148%) fails cleanly
+    const unitStory = structuredClone(storyObj);
+    unitStory.beats[1].spoken = "After the patch, tail latency fell 92% down to 148%.";
+    const unitPath = `${tmpDir}/story-unit.json`;
+    fs.writeFileSync(unitPath, JSON.stringify(unitStory, null, 2));
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          ["skills/story-architecture/scripts/check.mjs", unitPath, "--data", dataPath],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      (err) => err.status !== 0 && /Unit mismatch/.test(err.stdout || err.stderr),
+    );
+
+    // 5. Tampered summary rollup (4.5 -> 6.5) fails cleanly
+    const badData = structuredClone(dataObj);
+    badData.summary.fleetMeanP50DeltaPct = 6.5;
+    const badDataPath = `${tmpDir}/data-tampered.json`;
+    fs.writeFileSync(badDataPath, JSON.stringify(badData, null, 2));
+    const directAudit = auditDataBinding(storyObj, badData);
+    assert.equal(directAudit.ok, false);
+    assert(directAudit.integrity.failures.some((e) => e.name === "summary.fleetMeanP50DeltaPct"));
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          ["skills/story-architecture/scripts/check.mjs", storyPath, "--data", badDataPath],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      (err) => err.status !== 0 && /fleetMeanP50DeltaPct/.test(err.stdout || err.stderr),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

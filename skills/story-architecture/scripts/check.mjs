@@ -2,6 +2,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { auditCoherence, formatCoherenceReport } from "./check-coherence.mjs";
+import { auditDataBinding, formatBindingReport } from "./check-data-binding.mjs";
+
+const HELP = `Usage: node skills/story-architecture/scripts/check.mjs <story.json> [rehearse.md] [talk.md] [options]
+
+Validates a StorySmith story.json and optionally writes rehearsal notes and a speech script.
+
+Options:
+  --mode <standard|short-film>  Enforce standard or Short Film Mode script rules
+  --coherence                   Run cross-modal spoken-vs-visual coherence audit
+  --data <data.json>            Verify spoken numeric claims & rollups against a canonical dataset
+  --visuals <file>              Path to visuals file for --coherence (default: sibling visuals.js)
+  --sources <files...>          External source files for --coherence (default: sibling sources.md)
+  --strict                      Treat warnings as errors
+  --json                        Emit structured JSON report for enabled audits
+  --help, -h                    Show this help`;
 function requireThat(ok, msg) {
   if (!ok) throw Error(msg);
 }
@@ -255,12 +270,17 @@ if (
 ) {
   try {
     const argv = process.argv.slice(2);
+    if (argv.includes("--help") || argv.includes("-h")) {
+      console.log(HELP);
+      process.exit(0);
+    }
     const positional = [];
     let coherence = false;
     let strict = false;
     let json = false;
     let mode = "standard";
     let visualsPath = null;
+    let dataPath = null;
     const sourcePaths = [];
     for (let i = 0; i < argv.length; i++) {
       const a = argv[i];
@@ -272,6 +292,11 @@ if (
         if (!mode || !["standard", "short-film"].includes(mode)) {
           throw Error(`Unknown --mode "${mode ?? ""}". Expected standard or short-film.`);
         }
+      } else if (a === "--data") {
+        dataPath = argv[++i];
+        if (!dataPath || dataPath.startsWith("--")) {
+          throw Error("--data requires a path to a canonical JSON dataset.");
+        }
       } else if (a === "--visuals") visualsPath = argv[++i];
       else if (a === "--sources") {
         while (i + 1 < argv.length && !argv[i + 1].startsWith("--"))
@@ -279,6 +304,9 @@ if (
       } else positional.push(a);
     }
     const [file, out, talk] = positional;
+    if (!file) {
+      throw Error("Missing <story.json> path. Run with --help for usage.");
+    }
     const s = JSON.parse(fs.readFileSync(file, "utf8")),
       wpm = Number(process.env.WPM ?? 135);
     const md = rehearse(s, wpm);
@@ -286,6 +314,7 @@ if (
       throw Error("Choose a new speech file");
     let coherenceResult = null;
     let shortFilmResult = null;
+    let dataBindingResult = null;
     if (coherence) {
       const storyDir = path.dirname(path.resolve(file));
       const resolvedVisuals =
@@ -326,27 +355,34 @@ if (
         process.exitCode = 1;
       }
     }
+    if (dataPath) {
+      const dataset = JSON.parse(fs.readFileSync(dataPath, "utf8"));
+      dataBindingResult = auditDataBinding(s, dataset);
+      if (!dataBindingResult.ok) {
+        process.exitCode = 1;
+      }
+    }
+    const buildJsonPayload = () => {
+      const active = [
+        coherenceResult ? ["coherence", coherenceResult] : null,
+        shortFilmResult ? ["shortFilm", shortFilmResult] : null,
+        dataBindingResult ? ["dataBinding", dataBindingResult] : null,
+      ].filter(Boolean);
+      if (active.length === 1) return active[0][1];
+      return Object.fromEntries(active);
+    };
     if (process.exitCode) {
       if (json) {
-        if (coherence && shortFilmResult) {
-          console.log(
-            JSON.stringify(
-              { coherence: coherenceResult, shortFilm: shortFilmResult },
-              null,
-              2,
-            ),
-          );
-        } else if (shortFilmResult) {
-          console.log(JSON.stringify(shortFilmResult, null, 2));
-        } else {
-          console.log(JSON.stringify(coherenceResult, null, 2));
-        }
+        console.log(JSON.stringify(buildJsonPayload(), null, 2));
       } else {
         if (coherenceResult && (!coherenceResult.ok || (strict && coherenceResult.warningCount > 0))) {
           console.error(formatCoherenceReport(coherenceResult));
         }
         if (shortFilmResult && (!shortFilmResult.ok || (strict && shortFilmResult.warningCount > 0))) {
           console.error(formatShortFilmReport(shortFilmResult));
+        }
+        if (dataBindingResult && !dataBindingResult.ok) {
+          console.error(formatBindingReport(dataBindingResult, s.title));
         }
       }
     } else {
@@ -357,20 +393,8 @@ if (
           ["# " + s.title, ...s.beats.map((b) => b.spoken)].join("\n\n") + "\n",
           { flag: "wx" },
         );
-      if (json && (coherence || shortFilmResult)) {
-        if (coherence && shortFilmResult) {
-          console.log(
-            JSON.stringify(
-              { coherence: coherenceResult, shortFilm: shortFilmResult },
-              null,
-              2,
-            ),
-          );
-        } else if (shortFilmResult) {
-          console.log(JSON.stringify(shortFilmResult, null, 2));
-        } else {
-          console.log(JSON.stringify(coherenceResult, null, 2));
-        }
+      if (json && (coherence || shortFilmResult || dataBindingResult)) {
+        console.log(JSON.stringify(buildJsonPayload(), null, 2));
       } else {
         console.log(
           "Structure valid.",
@@ -381,6 +405,7 @@ if (
         );
         if (coherence) console.log(formatCoherenceReport(coherenceResult));
         if (shortFilmResult) console.log(formatShortFilmReport(shortFilmResult));
+        if (dataBindingResult) console.log(formatBindingReport(dataBindingResult, s.title));
       }
     }
   } catch (e) {
