@@ -16,6 +16,11 @@ import path from "node:path";
 import vm from "node:vm";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import {
+  getInteractiveModel,
+  normalizeInteractiveModel,
+  evaluateModel,
+} from "../../../delivery/sensitivity-engine.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Number & Quantity Extraction (digits + English number words + fractions)
@@ -1089,6 +1094,465 @@ function checkTimingAndPauses(story, wpm, findings) {
 }
 
 // ---------------------------------------------------------------------------
+// 4b. Interactive Model Epistemic-Honesty Checks (Active only when story
+//     defines interactiveModel / sensitivityModel)
+// ---------------------------------------------------------------------------
+
+function extractUsdFigures(text) {
+  const results = [];
+  const re = /([+-]?)\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(m|million|k|thousand)?\b/gi;
+  let m;
+  while ((m = re.exec(String(text || "")))) {
+    const sign = m[1] === "-" ? -1 : 1;
+    const raw = Number(m[2].replace(/,/g, ""));
+    if (!Number.isFinite(raw)) continue;
+    const suffix = (m[3] || "").toLowerCase();
+    const mult = suffix === "m" || suffix === "million" ? 1_000_000 : suffix === "k" || suffix === "thousand" ? 1_000 : 1;
+    results.push({ raw: m[0], value: sign * raw * mult, suffix, index: m.index });
+  }
+  return results;
+}
+
+function extractPercentFigures(text) {
+  const results = [];
+  const re = /([+-]?\d+(?:\.\d+)?)\s*%/g;
+  let m;
+  while ((m = re.exec(String(text || "")))) {
+    const v = Number(m[1]);
+    if (Number.isFinite(v)) results.push({ raw: m[0], value: v, index: m.index });
+  }
+  return results;
+}
+
+function extractMonthFigures(text) {
+  const results = [];
+  const re = /(\d+(?:\.\d+)?)\s*(?:-|\s)?(?:months?|mo\.?)\b/gi;
+  let m;
+  while ((m = re.exec(String(text || "")))) {
+    const v = Number(m[1]);
+    if (Number.isFinite(v)) results.push({ raw: m[0], value: v, index: m.index });
+  }
+  return results;
+}
+
+function extractSourceLimitRanges(limitText, unit) {
+  const text = String(limitText || "");
+  const ranges = [];
+  const u = String(unit || "").toLowerCase();
+  if (u === "$") {
+    const re = /\$\s*(\d+(?:\.\d+)?)\s*(?:to|–|-|and)\s*\$\s*(\d+(?:\.\d+)?)/gi;
+    let m;
+    while ((m = re.exec(text))) {
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (Number.isFinite(a) && Number.isFinite(b)) ranges.push([Math.min(a, b), Math.max(a, b)]);
+    }
+  } else if (u === "%" || u === "pp") {
+    const unitToken = u === "%" ? "%" : "pp";
+    const re = new RegExp(
+      `([+-]?\\d+(?:\\.\\d+)?)\\s*(?:${unitToken})?\\s*(?:to|–|-|and)\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*${unitToken}`,
+      "gi"
+    );
+    let m;
+    while ((m = re.exec(text))) {
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (Number.isFinite(a) && Number.isFinite(b)) ranges.push([Math.min(a, b), Math.max(a, b)]);
+    }
+  }
+  return ranges;
+}
+
+function getQaCardsForAudit(story) {
+  if (Array.isArray(story?.qaBattleCard) && story.qaBattleCard.length) return story.qaBattleCard;
+  if (Array.isArray(story?.redteam?.hardest_questions) && story.redteam.hardest_questions.length) {
+    return story.redteam.hardest_questions;
+  }
+  return [];
+}
+
+function numberMatchesAny(val, candidates, absTol, relTol = 0.035) {
+  return candidates.some((c) => {
+    if (!Number.isFinite(c)) return false;
+    const tol = Math.max(absTol, Math.abs(c) * relTol);
+    return Math.abs(val - c) <= tol;
+  });
+}
+
+function usdTolerance(fig) {
+  if (fig.suffix === "m" || fig.suffix === "million") return 50_000;
+  if (fig.suffix === "k" || fig.suffix === "thousand") return 5_000;
+  return 5;
+}
+
+export function checkInteractiveHonesty(story, findings) {
+  const rawModel = getInteractiveModel(story);
+  if (!rawModel) return;
+
+  const model = normalizeInteractiveModel(rawModel);
+  const sources = Array.isArray(story?.sources) ? story.sources : [];
+  const sourceById = new Map(sources.map((s) => [s.id, s]));
+  const rawLevers = Array.isArray(rawModel.levers)
+    ? rawModel.levers
+    : Array.isArray(rawModel.parameters)
+      ? rawModel.parameters
+      : [];
+
+  // 1. model-bounds-vs-sources: every lever must declare explicit verifiedMin/verifiedMax tied to sources[].limit
+  for (const rawLev of rawLevers) {
+    const id = rawLev?.id || "unknown";
+    const hasMin = rawLev?.verifiedMin !== undefined || rawLev?.observedMin !== undefined;
+    const hasMax = rawLev?.verifiedMax !== undefined || rawLev?.observedMax !== undefined;
+    const vMin = Number(rawLev?.verifiedMin ?? rawLev?.observedMin);
+    const vMax = Number(rawLev?.verifiedMax ?? rawLev?.observedMax);
+    const base = Number(rawLev?.baseline);
+
+    if (!hasMin || !hasMax || !Number.isFinite(vMin) || !Number.isFinite(vMax)) {
+      findings.push({
+        rule: "model-bounds-vs-sources",
+        severity: "error",
+        beatId: null,
+        message: `Interactive lever "${id}" must declare explicit finite verifiedMin and verifiedMax bounds.`,
+      });
+    } else if (vMin > vMax) {
+      findings.push({
+        rule: "model-bounds-vs-sources",
+        severity: "error",
+        beatId: null,
+        message: `Interactive lever "${id}" has inverted verified bounds (${vMin} > ${vMax}).`,
+      });
+    } else if (Number.isFinite(base) && (base < vMin || base > vMax)) {
+      findings.push({
+        rule: "model-bounds-vs-sources",
+        severity: "error",
+        beatId: null,
+        message: `Interactive lever "${id}" baseline (${base}) lies outside its verified bounds [${vMin}, ${vMax}].`,
+      });
+    }
+
+    if (!rawLev?.sourceId) {
+      findings.push({
+        rule: "model-bounds-vs-sources",
+        severity: "error",
+        beatId: null,
+        message: `Interactive lever "${id}" must declare sourceId tying verified bounds to sources[].limit.`,
+      });
+      continue;
+    }
+
+    const src = sourceById.get(rawLev.sourceId);
+    if (!src) {
+      findings.push({
+        rule: "model-bounds-vs-sources",
+        severity: "error",
+        beatId: null,
+        message: `Interactive lever "${id}" references unknown sourceId "${rawLev.sourceId}".`,
+      });
+      continue;
+    }
+
+    if (!String(src.limit || "").trim()) {
+      findings.push({
+        rule: "model-bounds-vs-sources",
+        severity: "error",
+        beatId: null,
+        message: `Interactive lever "${id}" links to source "${rawLev.sourceId}" which has no sources[].limit guardrail.`,
+      });
+      continue;
+    }
+
+    if (Number.isFinite(vMin) && Number.isFinite(vMax) && vMin <= vMax) {
+      const limitRanges = extractSourceLimitRanges(src.limit, rawLev.unit);
+      if (limitRanges.length > 0) {
+        const covered = limitRanges.some(([lo, hi]) => vMin >= lo - 0.05 && vMax <= hi + 0.05);
+        if (!covered) {
+          findings.push({
+            rule: "model-bounds-vs-sources",
+            severity: "error",
+            beatId: null,
+            message: `Interactive lever "${id}" verified bounds [${vMin}, ${vMax}] exceed range declared in source "${rawLev.sourceId}" limit ("${src.limit}").`,
+          });
+        }
+      }
+    }
+  }
+
+  // Evaluate baseline once for reference
+  const baselineEval = evaluateModel(model, {}, sources);
+  const validMetricIds = new Set([
+    ...model.outputs.map((o) => o.id),
+    ...model.levers.map((l) => l.id),
+    "netAnnual",
+    "paybackMonths",
+    "csatPct",
+    "grossAnnual",
+    "reworkAnnual",
+    "churnLossAnnual",
+    "deflectedPerMonth",
+  ]);
+
+  // 2. kill-switch-parity: validate kill-switch definitions + threshold parity in presets & Q&A
+  const definedThresholds = [];
+  for (const ks of model.killSwitches) {
+    if (!validMetricIds.has(ks.metric)) {
+      findings.push({
+        rule: "kill-switch-parity",
+        severity: "error",
+        beatId: null,
+        message: `Kill-switch "${ks.id}" references unknown metric "${ks.metric}".`,
+      });
+    }
+    if (!Number.isFinite(ks.threshold)) {
+      findings.push({
+        rule: "kill-switch-parity",
+        severity: "error",
+        beatId: null,
+        message: `Kill-switch "${ks.id}" has a non-numeric threshold.`,
+      });
+    } else {
+      definedThresholds.push(ks.threshold);
+    }
+  }
+
+  const checkKillSwitchMentions = (text, contextLabel) => {
+    const str = String(text || "");
+    if (!str) return;
+    const patterns = [
+      /(\d+(?:\.\d+)?)\s*(%|pp|months?|mo)?\s*(?:automated\s+|hard\s+|csat\s+)?(?:kill[\s-]?switch|rollback\s+floor|abort\s+floor|csat\s+floor)/gi,
+      /(?:kill[\s-]?switch|rollback|abort|floor)\s*(?:at|below|under|above|over|of|<|>|<=|>=)\s*(\d+(?:\.\d+)?)\s*(%|pp|months?|mo)?/gi,
+    ];
+    for (const re of patterns) {
+      let m;
+      while ((m = re.exec(str))) {
+        const cited = Number(m[1]);
+        if (!Number.isFinite(cited)) continue;
+        if (definedThresholds.length === 0) {
+          findings.push({
+            rule: "kill-switch-parity",
+            severity: "error",
+            beatId: null,
+            message: `${contextLabel} cites kill-switch threshold "${m[0].trim()}" but interactiveModel defines no killSwitches.`,
+          });
+        } else if (!definedThresholds.some((t) => Math.abs(t - cited) <= 0.05)) {
+          findings.push({
+            rule: "kill-switch-parity",
+            severity: "error",
+            beatId: null,
+            message: `${contextLabel} cites kill-switch threshold ${cited} ("${m[0].trim()}"), which does not match model killSwitches [${definedThresholds.join(", ")}].`,
+          });
+        }
+      }
+    }
+  };
+
+  // Pre-evaluate every preset and verify preset kill-switch parity
+  const presetEvalMap = new Map();
+  for (const preset of model.presets) {
+    const ev = evaluateModel(model, preset.values || {}, sources);
+    presetEvalMap.set(preset.id, { preset, ev });
+
+    const presetText = `${preset.label || ""} ${preset.tag || ""}`;
+    checkKillSwitchMentions(presetText, `Interactive preset "${preset.id}"`);
+
+    const claimsTrip =
+      preset.expectedKillSwitch === true ||
+      preset.killSwitchTripped === true ||
+      /\bkill[\s-]?switch\b/i.test(String(preset.tag || ""));
+    const claimsSafe = preset.expectedKillSwitch === false || preset.killSwitchTripped === false;
+
+    if (claimsTrip && !ev.killSwitchTripped) {
+      findings.push({
+        rule: "kill-switch-parity",
+        severity: "error",
+        beatId: null,
+        message: `Interactive preset "${preset.id}" claims a kill-switch trip, but evaluated model did not trip any kill-switch.`,
+      });
+    } else if (claimsSafe && ev.killSwitchTripped) {
+      findings.push({
+        rule: "kill-switch-parity",
+        severity: "error",
+        beatId: null,
+        message: `Interactive preset "${preset.id}" declares no kill-switch trip, but evaluated model tripped ${ev.triggeredKillSwitches.map((k) => k.id).join(", ")}.`,
+      });
+    }
+  }
+
+  // Collect shared source & constant numeric context (to avoid false positives on valid cited constants/sources)
+  const sourceTextAll = sources.map((s) => `${s.evidence || ""} ${s.limit || ""}`).join(" ");
+  const constantNums = Object.values(model.constants || {}).filter((v) => Number.isFinite(v));
+  const sourceUsd = extractUsdFigures(sourceTextAll).map((f) => f.value);
+  const sourcePct = extractPercentFigures(sourceTextAll).map((f) => f.value);
+  const sourceMonths = extractMonthFigures(sourceTextAll).map((f) => f.value);
+
+  // 3. preset-qa-drift: compare linked Q&A Battle Card claims against evaluated preset outcomes
+  const qaCards = getQaCardsForAudit(story);
+  const killSwitchWordRe = /\b(?:kill[\s-]?switch|rollback|roll[\s-]?back|abort|trip(?:s|ped|ping)?|breach(?:es|ed)?|fallback|auto[\s-]?route)\b/i;
+
+  for (const card of qaCards) {
+    const cardId = card?.id || "qa";
+    const spoken = String(card?.spokenCounter || card?.answer || "");
+    const proof = String(card?.ifPressedProof || "");
+    const question = String(card?.question || "");
+
+    checkKillSwitchMentions(spoken, `Q&A card "${cardId}" spokenCounter`);
+    checkKillSwitchMentions(proof, `Q&A card "${cardId}" ifPressedProof`);
+
+    const presetId = card?.presetId || card?.preset_id;
+    if (!presetId) continue;
+
+    const entry = presetEvalMap.get(presetId);
+    if (!entry) {
+      findings.push({
+        rule: "preset-qa-drift",
+        severity: "error",
+        beatId: null,
+        message: `Q&A card "${cardId}" references unknown interactive preset "${presetId}".`,
+      });
+      continue;
+    }
+
+    const { ev } = entry;
+
+    // 3a. Triggered kill-switch must not be omitted from spokenCounter
+    if (ev.killSwitchTripped && !killSwitchWordRe.test(spoken)) {
+      const ks = ev.triggeredKillSwitches[0];
+      findings.push({
+        rule: "preset-qa-drift",
+        severity: "error",
+        beatId: null,
+        message: `Q&A card "${cardId}" links preset "${presetId}" which trips kill-switch "${ks.label}" (${ks.metric}=${ks.actual}), but spokenCounter omits the kill-switch breach.`,
+      });
+    }
+
+    // Build expected numeric sets for this preset
+    const presetUsdOutputs = Object.values(ev.metrics)
+      .filter((m) => m.format === "usd_compact" || m.format === "usd_signed" || m.format === "usd")
+      .map((m) => m.value);
+    const baselineUsdOutputs = Object.values(baselineEval.metrics)
+      .filter((m) => m.format === "usd_compact" || m.format === "usd_signed" || m.format === "usd")
+      .map((m) => m.value);
+    const questionUsd = extractUsdFigures(question).map((f) => f.value);
+    const allowedUsd = [
+      ...presetUsdOutputs,
+      ...baselineUsdOutputs,
+      ...constantNums,
+      ...constantNums.map((n) => n * 12),
+      ...sourceUsd,
+      ...questionUsd,
+      ...Object.values(ev.params || {}),
+      ...Object.values(ev.values || {}),
+    ];
+
+    // Also include signed/unsigned versions of gross/rework/churn intermediates if legacy economics exist
+    if (Number.isFinite(ev.grossAnnual)) allowedUsd.push(ev.grossAnnual);
+    if (Number.isFinite(ev.reworkAnnual)) allowedUsd.push(ev.reworkAnnual, -ev.reworkAnnual);
+    if (Number.isFinite(ev.churnLossAnnual)) allowedUsd.push(ev.churnLossAnnual, -ev.churnLossAnnual);
+
+    const spokenUsd = extractUsdFigures(spoken);
+    let matchedAnyPresetUsd = false;
+    for (const fig of spokenUsd) {
+      const tol = usdTolerance(fig);
+      const matchesPreset = numberMatchesAny(fig.value, presetUsdOutputs, tol, 0.035);
+      if (matchesPreset) matchedAnyPresetUsd = true;
+      const matchesAllowed = numberMatchesAny(fig.value, allowedUsd, tol, 0.035);
+      if (!matchesPreset && !matchesAllowed) {
+        findings.push({
+          rule: "preset-qa-drift",
+          severity: "error",
+          beatId: null,
+          message: `Q&A card "${cardId}" cites ${fig.raw} for preset "${presetId}", which drifts from evaluated model outputs (${presetUsdOutputs.map((v) => Math.round(v)).join(", ")}).`,
+        });
+      }
+    }
+    if (
+      ev.epistemicState !== "verified" &&
+      spokenUsd.length > 0 &&
+      !matchedAnyPresetUsd &&
+      presetUsdOutputs.length > 0
+    ) {
+      const citedBaselineOnly = spokenUsd.find(
+        (fig) =>
+          numberMatchesAny(fig.value, baselineUsdOutputs, usdTolerance(fig), 0.035) &&
+          !numberMatchesAny(fig.value, [...constantNums, ...questionUsd], usdTolerance(fig), 0.035)
+      );
+      if (citedBaselineOnly) {
+        findings.push({
+          rule: "preset-qa-drift",
+          severity: "error",
+          beatId: null,
+          message: `Q&A card "${cardId}" cites baseline figure ${citedBaselineOnly.raw} instead of preset "${presetId}" evaluated outcome (${presetUsdOutputs.map((v) => Math.round(v)).join(", ")}).`,
+        });
+      }
+    }
+
+    // Percentage drift check
+    const presetPctOutputs = Object.values(ev.metrics)
+      .filter((m) => m.format === "pct")
+      .map((m) => m.value);
+    const baselinePctOutputs = Object.values(baselineEval.metrics)
+      .filter((m) => m.format === "pct")
+      .map((m) => m.value);
+    const leverPctValues = [];
+    for (const lev of model.levers) {
+      if (lev.unit === "%" || lev.unit === "pp") {
+        leverPctValues.push(ev.params?.[lev.id], lev.baseline, lev.verifiedMin, lev.verifiedMax, lev.min, lev.max);
+      }
+    }
+    const questionPct = extractPercentFigures(question).map((f) => f.value);
+    const allowedPct = [
+      ...presetPctOutputs,
+      ...baselinePctOutputs,
+      ...leverPctValues,
+      ...definedThresholds,
+      ...sourcePct,
+      ...questionPct,
+      ...constantNums,
+    ];
+
+    const spokenPct = extractPercentFigures(spoken);
+    for (const fig of spokenPct) {
+      if (!numberMatchesAny(fig.value, allowedPct, 0.35, 0.005)) {
+        findings.push({
+          rule: "preset-qa-drift",
+          severity: "error",
+          beatId: null,
+          message: `Q&A card "${cardId}" cites ${fig.raw} for preset "${presetId}", which drifts from evaluated model percentages (${presetPctOutputs.map((v) => v.toFixed(1) + "%").join(", ")}).`,
+        });
+      }
+    }
+
+    // Payback / months drift check
+    const presetMonthOutputs = Object.values(ev.metrics)
+      .filter((m) => m.format === "months")
+      .map((m) => m.value);
+    const baselineMonthOutputs = Object.values(baselineEval.metrics)
+      .filter((m) => m.format === "months")
+      .map((m) => m.value);
+    const questionMonths = extractMonthFigures(question).map((f) => f.value);
+    const allowedMonths = [
+      ...presetMonthOutputs,
+      ...baselineMonthOutputs,
+      ...definedThresholds,
+      ...sourceMonths,
+      ...questionMonths,
+      ...constantNums,
+    ];
+
+    const spokenMonths = extractMonthFigures(spoken);
+    for (const fig of spokenMonths) {
+      if (!numberMatchesAny(fig.value, allowedMonths, 0.25, 0.03)) {
+        findings.push({
+          rule: "preset-qa-drift",
+          severity: "error",
+          beatId: null,
+          message: `Q&A card "${cardId}" cites ${fig.raw} for preset "${presetId}", which drifts from evaluated model duration (${presetMonthOutputs.map((v) => v.toFixed(1) + " mo").join(", ")}).`,
+        });
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 5. Main Audit Entrypoint & Formatter
 // ---------------------------------------------------------------------------
 
@@ -1121,6 +1585,7 @@ export function auditCoherence(story, opts = {}) {
   checkOptionVsVisual(story, visuals, findings);
   checkConceptDensity(story, visuals, findings);
   const timing = checkTimingAndPauses(story, wpm, findings);
+  checkInteractiveHonesty(story, findings);
 
   const elapsedMs = Number((performance.now() - t0).toFixed(2));
   const errors = findings.filter((f) => f.severity === "error");

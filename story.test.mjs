@@ -10,6 +10,7 @@ import {
   auditCoherence,
   extractCoreContract,
   checkArtifactContract,
+  checkInteractiveHonesty,
 } from "./skills/story-architecture/scripts/check-coherence.mjs";
 import {
   auditDataBinding,
@@ -58,6 +59,16 @@ import {
   parseArgs as parseDeliverScrollyArgs,
   renderScrollyHtml,
 } from "./delivery/deliver-scrolly.mjs";
+import {
+  evaluateModel,
+  normalizeInteractiveModel,
+  evaluateFormula,
+} from "./delivery/sensitivity-engine.mjs";
+import {
+  parseArgs as parseDeliverLiveArgs,
+  renderLiveStageHtml,
+  deliverLive,
+} from "./delivery/deliver-live.mjs";
 import {
   parseArgs as parseTransmuteArgs,
   resolveRooms,
@@ -2037,6 +2048,7 @@ test("transmute.mjs parses CLI flags, resolves room aliases, and compiles & veri
     "film9x16",
     "scrolly",
     "audio",
+    "live",
   ]);
   assert.equal(defaults.verify, false);
 
@@ -2047,8 +2059,9 @@ test("transmute.mjs parses CLI flags, resolves room aliases, and compiles & veri
     "film9x16",
     "scrolly",
     "audio",
+    "live",
   ]);
-  assert.deepEqual(resolveRooms("offline"), ["brief", "scrolly"]);
+  assert.deepEqual(resolveRooms("offline"), ["brief", "scrolly", "live"]);
   assert.deepEqual(resolveRooms("film,audio,film16x9"), ["film16x9", "film9x16", "audio"]);
   assert.throws(() => resolveRooms("brief,hologram"), /Unknown room/);
   assert.throws(() => parseTransmuteArgs(["--unknown"]), /Unknown option/);
@@ -2056,40 +2069,41 @@ test("transmute.mjs parses CLI flags, resolves room aliases, and compiles & veri
   const parsed = parseTransmuteArgs([
     "launch/calls/story.json",
     "--rooms",
-    "brief,pptx,film16x9,film9x16,scrolly,audio",
+    "brief,pptx,film16x9,film9x16,scrolly,audio,live",
     "--out",
     "build/test-rooms",
     "--verify",
     "--strict",
   ]);
-  assert.equal(parsed.rooms.length, 6);
+  assert.equal(parsed.rooms.length, 7);
   assert.equal(parsed.verify, true);
   assert.equal(parsed.strict, true);
   assert.equal(parsed.out, "build/test-rooms");
 
   // Dry-run does not touch disk or invoke heavy tools
   const dry = transmute("launch/calls/story.json", {
-    rooms: ["brief", "pptx", "audio"],
+    rooms: ["brief", "pptx", "audio", "live"],
     out: "build/dry-check",
     dryRun: true,
   });
   assert.equal(dry.dryRun, true);
-  assert.equal(dry.outputs.length, 3);
+  assert.equal(dry.outputs.length, 4);
 
-  // Real end-to-end compilation of zero-dependency rooms (brief + scrolly) with --verify --strict
+  // Real end-to-end compilation of zero-dependency rooms (brief + scrolly + live) with --verify --strict
   const tmpDir = fs.mkdtempSync("/tmp/storysmith-transmute-");
   try {
     const result = transmute("launch/calls/story.json", {
-      rooms: ["brief", "scrolly"],
+      rooms: ["brief", "scrolly", "live"],
       out: tmpDir,
       verify: true,
       strict: true,
     });
-    assert.equal(result.outputs.length, 2);
+    assert.equal(result.outputs.length, 3);
     assert.equal(result.verification.ok, true);
-    assert.equal(result.verification.results.length, 2);
+    assert.equal(result.verification.results.length, 3);
     assert(fs.existsSync(`${tmpDir}/exec-brief.html`));
     assert(fs.existsSync(`${tmpDir}/scrollytelling.html`));
+    assert(fs.existsSync(`${tmpDir}/live-stage.html`));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2729,6 +2743,290 @@ test("render-canvas.mjs accepts --cinema-plan / --timeline without breaking exis
   assert(helpOut.includes("--timeline"));
   assert(helpOut.includes("window.__CINEMA_TIMELINE__"));
 });
+
+function makeInteractiveFixture() {
+  const story = sample();
+  story.sources = [
+    {
+      id: "pilot-adoption",
+      locator: "pilot-cohort-summary.csv",
+      evidence: "Cohort deflection ranged from 25% to 55% with a 42% baseline.",
+      limit: "Observed pilot deflection ranged from 25% to 55% across four cohorts; extrapolation outside 25% to 55% is unverified.",
+    },
+    {
+      id: "pilot-csat",
+      locator: "csat-audit.csv",
+      evidence: "Baseline CSAT held at 91.4% with churn delta bounded between -0.4pp and +0.8pp.",
+      limit: "Observed churn delta spanned -0.4pp to +0.8pp during the 90-day pilot.",
+    },
+  ];
+  story.interactiveModel = {
+    constants: {
+      monthlyVolume: 18000,
+      unitSavings: 18,
+      fixedAnnualCost: 420000,
+      buildCostOneTime: 420000,
+      portfolioArr: 48000000,
+      baselineCsat: 91.4,
+      hurdlePaybackMonths: 12,
+    },
+    levers: [
+      {
+        id: "deflection",
+        label: "Deflection Rate",
+        unit: "%",
+        baseline: 42,
+        min: 15,
+        max: 75,
+        step: 1,
+        verifiedMin: 25,
+        verifiedMax: 55,
+        sourceId: "pilot-adoption",
+      },
+      {
+        id: "churnDelta",
+        label: "Churn Delta",
+        unit: "pp",
+        baseline: 0,
+        min: -0.5,
+        max: 3.0,
+        step: 0.1,
+        verifiedMin: -0.4,
+        verifiedMax: 0.8,
+        sourceId: "pilot-csat",
+      },
+    ],
+    outputs: [
+      {
+        id: "netAnnual",
+        label: "Net Annual Savings",
+        format: "usd_compact",
+        formula: "monthlyVolume * (deflection / 100) * unitSavings * 12 - fixedAnnualCost - portfolioArr * max(0, churnDelta) / 100",
+      },
+      {
+        id: "paybackMonths",
+        label: "Payback",
+        format: "months",
+        formula: "netAnnual > 0 ? buildCostOneTime / (netAnnual / 12) : 99.9",
+      },
+      {
+        id: "csatPct",
+        label: "Projected CSAT",
+        format: "pct",
+        formula: "clamp(baselineCsat - max(0, churnDelta) * 1.4, 70, 99)",
+      },
+    ],
+    killSwitches: [
+      {
+        id: "csat-floor",
+        label: "CSAT 90% Kill-Switch",
+        metric: "csatPct",
+        op: "<",
+        threshold: 90.0,
+        action: "Automatically roll back to human routing when CSAT drops below 90%.",
+      },
+    ],
+    presets: [
+      {
+        id: "verified_base",
+        label: "Verified Baseline",
+        tag: "Pilot Anchor",
+        values: { deflection: 42, churnDelta: 0 },
+      },
+      {
+        id: "slow_adoption",
+        label: "Slow Adoption (29%)",
+        tag: "In-Bounds Stress",
+        values: { deflection: 29, churnDelta: 0 },
+      },
+      {
+        id: "churn_spike",
+        label: "Churn Spike (+2.0pp)",
+        tag: "Kill-Switch Trip",
+        values: { deflection: 42, churnDelta: 2.0 },
+      },
+    ],
+  };
+
+  // Compute exact preset values for clean Q&A cards
+  const slowEv = evaluateModel(story.interactiveModel, { deflection: 29, churnDelta: 0 }, story.sources);
+  const churnEv = evaluateModel(story.interactiveModel, { deflection: 42, churnDelta: 2.0 }, story.sources);
+  story.qaBattleCard = [
+    {
+      id: "qa-slow",
+      persona: "CFO",
+      question: "What if adoption is 30% slower?",
+      spokenCounter: `At 29% deflection inside our 25%–55% pilot band, net annual savings hold at ${slowEv.metrics.netAnnual.exactDisplay} with ${slowEv.metrics.paybackMonths.exactDisplay} payback.`,
+      ifPressedProof: "Source: pilot-adoption verified 25%–55% cohort range.",
+      presetId: "slow_adoption",
+    },
+    {
+      id: "qa-churn",
+      persona: "CFO",
+      question: "What if churn climbs two percentage points?",
+      spokenCounter: `At +2.0pp churn, net value drops to ${churnEv.metrics.netAnnual.exactDisplay} and CSAT falls to ${churnEv.metrics.csatPct.exactDisplay}, tripping our 90% kill-switch to roll back before churn compounds.`,
+      ifPressedProof: "Kill-switch threshold is enforced automatically at 90% CSAT.",
+      presetId: "churn_spike",
+    },
+  ];
+  return story;
+}
+
+test("sensitivity-engine.mjs enforces Epistemic Precision Degradation outside verified bounds and evaluates kill-switches", () => {
+  assert.equal(evaluateFormula("2 + 3 * 4", {}), 14);
+  assert.equal(evaluateFormula("clamp(max(10, 25) - 5, 0, 15)", {}), 15);
+  assert.equal(evaluateFormula("a > 5 ? 100 : 50", { a: 6 }), 100);
+
+  const story = makeInteractiveFixture();
+  const model = normalizeInteractiveModel(story.interactiveModel);
+
+  // 1. Verified Baseline
+  const base = evaluateModel(model, {}, story.sources);
+  assert.equal(base.epistemicState, "verified");
+  assert.equal(base.epistemicBadge, "Verified Baseline");
+  assert.equal(base.degraded, false);
+  assert.equal(base.killSwitchTripped, false);
+  assert.equal(base.metrics.netAnnual.display, base.metrics.netAnnual.exactDisplay);
+
+  // 2. Non-baseline still inside [verifiedMin, verifiedMax] -> exact precision, In-Bounds Modeled
+  const inBounds = evaluateModel(model, { deflection: 29, churnDelta: 0 }, story.sources);
+  assert.equal(inBounds.epistemicState, "in-bounds");
+  assert.equal(inBounds.epistemicBadge, "In-Bounds Modeled");
+  assert.equal(inBounds.degraded, false);
+  assert.equal(inBounds.boundaryWarnings.length, 0);
+  assert.equal(inBounds.metrics.netAnnual.display, inBounds.metrics.netAnnual.exactDisplay);
+
+  // 3. Outside verified bounds -> Epistemic Precision Degradation (range display + warning banner)
+  const extrap = evaluateModel(model, { deflection: 70, churnDelta: 0 }, story.sources);
+  assert.equal(extrap.epistemicState, "extrapolated");
+  assert.equal(extrap.epistemicBadge, "Extrapolated — Outside Pilot Bounds");
+  assert.equal(extrap.degraded, true);
+  assert.equal(extrap.precisionMode, "degraded");
+  assert.equal(extrap.boundaryWarnings.length, 1);
+  assert.equal(extrap.boundaryWarnings[0].leverId, "deflection");
+  assert(extrap.warningBanner && extrap.warningBanner.includes("Extrapolated"));
+  assert(extrap.metrics.netAnnual.display.startsWith("~"), "Degraded USD display must render an approximate range");
+  assert(extrap.metrics.netAnnual.display.includes("–"), "Degraded display must show a bounded uncertainty range");
+
+  // 4. Kill-switch breach on churn spike (+2.0pp pushes CSAT to 88.6% < 90.0%)
+  const tripped = evaluateModel(model, { deflection: 42, churnDelta: 2.0 }, story.sources);
+  assert.equal(tripped.killSwitchTripped, true);
+  assert.equal(tripped.verdictStatus, "abort");
+  assert.equal(tripped.triggeredKillSwitches.length, 1);
+  assert.equal(tripped.triggeredKillSwitches[0].id, "csat-floor");
+  assert.equal(tripped.degraded, true);
+});
+
+test("deliver-live.mjs compiles zero-URL Live Stage Deck passing strict contract with built-in looks and forged themes", () => {
+  const defaults = parseDeliverLiveArgs([]);
+  assert.equal(defaults.source, "launch/calls/story.json");
+  assert.equal(defaults.look, null);
+  assert.equal(defaults.theme, null);
+  assert.throws(() => parseDeliverLiveArgs(["--look", "invalid"]), /Invalid --look/);
+  assert.throws(() => parseDeliverLiveArgs(["--unknown"]), /Unknown option/);
+
+  const story = makeInteractiveFixture();
+
+  // Built-in look (obsidian)
+  const obsidianHtml = renderLiveStageHtml(story, { look: "obsidian" });
+  assert(!/https?:\/\//i.test(obsidianHtml), "Live Stage Deck must contain 0 external URLs");
+  assert(obsidianHtml.includes('data-look="obsidian"'));
+  assert(obsidianHtml.includes("Verified Baseline"));
+  assert(obsidianHtml.includes("Reset to Verified"));
+  assert(obsidianHtml.includes("Q&amp;A Battle Card"));
+  assert(obsidianHtml.includes("Presenter Teleprompter"));
+  for (const src of story.sources) {
+    assert(obsidianHtml.includes(src.limit), `Live Stage Deck must preserve source caveat: ${src.limit}`);
+  }
+  const obsidianAudit = checkArtifactContract(story, obsidianHtml, {
+    strict: true,
+    artifactName: "live-stage-obsidian.html",
+    paletteMode: "dark",
+  });
+  assert.equal(obsidianAudit.ok, true, `Strict contract failed: ${JSON.stringify(obsidianAudit.findings)}`);
+
+  // Layer 1 forged custom theme via --theme JSON file
+  const forged = forgeTheme({
+    name: "NordicGrid",
+    primary: "#0E5A6D",
+    accent: "#E5A93C",
+    surface: "light",
+    tone: "technical",
+    density: "airy",
+  });
+  const tmpDir = fs.mkdtempSync("/tmp/storysmith-live-");
+  try {
+    const storyPath = `${tmpDir}/story.json`;
+    const themePath = `${tmpDir}/forged-theme.json`;
+    const outPath = `${tmpDir}/live-forged.html`;
+    fs.writeFileSync(storyPath, JSON.stringify(story, null, 2));
+    fs.writeFileSync(themePath, JSON.stringify(forged, null, 2));
+
+    const res = deliverLive(storyPath, { out: outPath, theme: themePath, verify: true, strict: true });
+    assert.equal(res.look, "nordicgrid");
+    assert.equal(res.mode, "light");
+    assert.equal(res.verification.ok, true, `Forged theme strict contract failed: ${JSON.stringify(res.verification.findings)}`);
+    assert(!/https?:\/\//i.test(res.html), "Forged-theme Live Stage Deck must contain 0 external URLs");
+    assert(res.html.includes(forged.lookKit.bg), "Forged theme bg token must be embedded in Live Stage Deck CSS");
+
+    // Story without interactiveModel degrades gracefully
+    const plainStory = sample();
+    const plainHtml = renderLiveStageHtml(plainStory, { look: "swiss" });
+    assert(plainHtml.includes("No interactive levers configured"));
+    assert(!/https?:\/\//i.test(plainHtml));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-coherence.mjs enforces preset-qa-drift, model-bounds-vs-sources, and kill-switch-parity only on interactive stories", () => {
+  // 1. Existing non-interactive story is 100% unaffected
+  const plainFindings = [];
+  checkInteractiveHonesty(sample(), plainFindings);
+  assert.equal(plainFindings.length, 0);
+
+  // 2. Clean interactive fixture passes all 3 mechanical guardrails with 0 errors
+  const clean = makeInteractiveFixture();
+  const cleanFindings = [];
+  checkInteractiveHonesty(clean, cleanFindings);
+  assert.equal(cleanFindings.length, 0, `Expected 0 interactive findings on clean fixture, got: ${JSON.stringify(cleanFindings)}`);
+
+  // 3. Broken fixture A: preset-qa-drift (numeric outcome drift + omitted kill-switch breach)
+  const driftStory = makeInteractiveFixture();
+  driftStory.qaBattleCard[0].spokenCounter = "At 29% deflection, net annual savings stay at $1.95M with 2.1 months payback.";
+  driftStory.qaBattleCard[1].spokenCounter = "At +2.0pp churn, net value holds at $250k and CSAT lands at 88.6% with minimal impact.";
+  const driftFindings = [];
+  checkInteractiveHonesty(driftStory, driftFindings);
+  const driftRules = driftFindings.filter((f) => f.rule === "preset-qa-drift");
+  assert(driftRules.length >= 2, `Expected >=2 preset-qa-drift findings, got: ${JSON.stringify(driftFindings)}`);
+  assert(
+    driftRules.some((f) => /omits the kill-switch/i.test(f.message)),
+    "preset-qa-drift must flag Q&A counter omitting a triggered kill-switch",
+  );
+  assert(
+    driftRules.some((f) => /\$1\.95M/.test(f.message)),
+    "preset-qa-drift must flag Q&A counter citing drifted USD outcome",
+  );
+
+  // 4. Broken fixture B: model-bounds-vs-sources (missing bounds + missing source limit + out-of-range bounds)
+  const boundsStory = makeInteractiveFixture();
+  delete boundsStory.interactiveModel.levers[0].verifiedMin;
+  boundsStory.interactiveModel.levers[1].verifiedMax = 2.5; // exceeds sources[].limit (-0.4pp to +0.8pp)
+  const boundsFindings = [];
+  checkInteractiveHonesty(boundsStory, boundsFindings);
+  const boundErrors = boundsFindings.filter((f) => f.rule === "model-bounds-vs-sources");
+  assert(boundErrors.length >= 2, `Expected >=2 model-bounds-vs-sources errors, got: ${JSON.stringify(boundsFindings)}`);
+
+  // 5. Broken fixture C: kill-switch-parity (Q&A cites 95% kill-switch vs model's 90%, preset claims trip without tripping)
+  const ksStory = makeInteractiveFixture();
+  ksStory.qaBattleCard[1].spokenCounter = ksStory.qaBattleCard[1].spokenCounter.replace("90% kill-switch", "95% kill-switch");
+  ksStory.interactiveModel.presets[1].killSwitchTripped = true; // slow_adoption does NOT trip 90% CSAT floor
+  const ksFindings = [];
+  checkInteractiveHonesty(ksStory, ksFindings);
+  const ksErrors = ksFindings.filter((f) => f.rule === "kill-switch-parity");
+  assert(ksErrors.length >= 2, `Expected >=2 kill-switch-parity errors, got: ${JSON.stringify(ksFindings)}`);
+});
+
 
 
 

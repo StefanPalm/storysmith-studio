@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// StorySmith Multi-Room Transmuter ("One Spine, Five Rooms").
+// StorySmith Multi-Room Transmuter ("One Spine, Six Rooms").
 // Generates room-native deliverables from one canonical story.json:
 //   1. brief    -> 90-second Executive Decision Brief HTML (delivery/deliver-brief.mjs)
 //   2. pptx     -> Editable 16:9 Team Presentation (.pptx via delivery/deliver-pptx.mjs)
 //   3. film16x9 / film9x16 -> Multi-aspect Short Motion Films (production/kit/render-canvas.mjs)
-//   4. scrolly  -> Interactive Offline Scrollytelling Essay HTML (delivery/deliver-scrolly.mjs)
+//   4. scrolly  -> Optional Interactive Offline Scrollytelling Essay HTML (delivery/deliver-scrolly.mjs)
 //   5. audio    -> Broadcast -16 LUFS Audio-Only Cut (.mp3/.m4a + show notes via delivery/deliver-audio.mjs)
+//   6. live     -> Offline Live Presenter Stage Deck HTML (delivery/deliver-live.mjs)
 // Runs Layer 1's checkArtifactContract across generated text/HTML/notes rooms when --verify is enabled.
 
 import fs from "node:fs";
@@ -16,11 +17,12 @@ import { check } from "../skills/story-architecture/scripts/check.mjs";
 import { checkArtifactContract } from "../skills/story-architecture/scripts/check-coherence.mjs";
 import { deliverBrief, VALID_LOOKS as BRIEF_LOOKS } from "./deliver-brief.mjs";
 import { deliverScrolly } from "./deliver-scrolly.mjs";
+import { deliverLive } from "./deliver-live.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(p, "utf8");
 
-export const ROOM_IDS = ["brief", "pptx", "film16x9", "film9x16", "scrolly", "audio"];
+export const ROOM_IDS = ["brief", "pptx", "film16x9", "film9x16", "scrolly", "audio", "live"];
 
 export const ROOM_CATALOG = {
   brief: {
@@ -71,6 +73,14 @@ export const ROOM_CATALOG = {
     verifiableText: true,
     requiresBrowser: false,
   },
+  live: {
+    id: "live",
+    roomNumber: 6,
+    label: "Live Presenter Stage Deck (HTML)",
+    defaultFile: "live-stage.html",
+    verifiableText: true,
+    requiresBrowser: false,
+  },
 };
 
 function slugify(name) {
@@ -96,7 +106,7 @@ export function resolveRooms(raw) {
     if (tok === "all") {
       expanded.push(...ROOM_IDS);
     } else if (tok === "offline" || tok === "html") {
-      expanded.push("brief", "scrolly");
+      expanded.push("brief", "scrolly", "live");
     } else if (tok === "film") {
       expanded.push("film16x9", "film9x16");
     } else if (ROOM_IDS.includes(tok)) {
@@ -117,6 +127,7 @@ export function parseArgs(argv) {
     out: null,
     look: null,
     briefLook: null,
+    themeFile: null,
     visuals: null,
     filmHtml: null,
     timing: null,
@@ -134,8 +145,15 @@ export function parseArgs(argv) {
       opts.rooms = resolveRooms(argv[++i]);
     } else if (arg === "--out" || arg === "-o") {
       opts.out = argv[++i];
-    } else if (arg === "--look" || arg === "--theme") {
+    } else if (arg === "--look") {
       opts.look = argv[++i];
+    } else if (arg === "--theme") {
+      const val = argv[++i];
+      if (val && (val.endsWith(".json") || (!BRIEF_LOOKS.includes(val) && fs.existsSync(val)))) {
+        opts.themeFile = val;
+      } else {
+        opts.look = val;
+      }
     } else if (arg === "--brief-look") {
       opts.briefLook = argv[++i];
     } else if (arg === "--visuals" || arg === "--art") {
@@ -185,7 +203,7 @@ export function parseArgs(argv) {
 export function printUsage() {
   console.log(`Usage: node delivery/transmute.mjs <story.json> [options]
 
-One Spine, Five Rooms — compile room-native artifacts from one canonical story.json
+One Spine, Six Rooms — compile room-native artifacts from one canonical story.json
 and optionally verify zero fact drift and zero dropped caveats via checkArtifactContract.
 
 Rooms (--rooms):
@@ -193,14 +211,16 @@ Rooms (--rooms):
   pptx        Room 2: Live Team Presentation (.pptx with Presenter View notes)
   film16x9    Room 3a: Short Motion Film 16:9 (1920x1080 H.264 MP4)
   film9x16    Room 3b: Short Motion Film 9:16 (1080x1920 H.264 MP4)
-  scrolly     Room 4: Interactive Offline Scrollytelling Web Essay (HTML)
+  scrolly     Room 4: Optional Interactive Offline Scrollytelling Web Essay (HTML)
   audio       Room 5: Broadcast Audio-Only Cut (-16 LUFS .mp3/.m4a + show notes)
-  (Shorthands: all, offline [= brief,scrolly], film [= film16x9,film9x16])
+  live        Room 6: Offline Live Presenter Stage Deck HTML (What-If + Q&A + Teleprompter)
+  (Shorthands: all, offline [= brief,scrolly,live], film [= film16x9,film9x16])
 
 Options:
   --rooms <list>          Comma-separated rooms (default: ${ROOM_IDS.join(",")})
   --out <dir>             Output directory (default: build/<name>/rooms)
   --look <theme>          Look-Kit theme override (${BRIEF_LOOKS.join("|")})
+  --theme <file.json>     Forged theme JSON (theme-forge.mjs) for live room, or Look-Kit name
   --brief-look <theme>    Look override for brief room only (default: swiss)
   --visuals <file.js>     Optional visuals.js / scene script for scrolly & pptx
   --film-html <file.html> HTML entry for film16x9 / film9x16 (defaults to <storyDir>/film.html)
@@ -331,6 +351,21 @@ export function transmute(storyPath, opts = {}) {
         path: res.outPath,
         text: res.html,
         paletteMode: scrollyLook === "obsidian" ? "dark" : "light",
+      });
+    } else if (room === "live") {
+      const liveLook = opts.look || story.look || "obsidian";
+      const res = deliverLive(absStory, {
+        out: join(outDir, ROOM_CATALOG.live.defaultFile),
+        look: liveLook,
+        theme: opts.themeFile || opts.theme || null,
+      });
+      outputs.push({ room, path: res.outPath, look: res.look });
+      verifiable.push({
+        room,
+        artifactName: "room6-live-stage.html",
+        path: res.outPath,
+        text: res.html,
+        paletteMode: res.mode || (liveLook === "obsidian" ? "dark" : "light"),
       });
     } else if (room === "pptx") {
       const outPath = join(outDir, ROOM_CATALOG.pptx.defaultFile);
