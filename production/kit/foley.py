@@ -730,9 +730,16 @@ class Mix:
         s.duck = 1 - duck * np.interp(np.arange(len(v)), np.arange(len(e)) * 64, e)
 
     def write(
-        s, path, room=(0.45, 0.35), hits=(), lufs=-17.0, level=0.12, hits_tol=(-0.015, 0.030)
+        s,
+        path,
+        room=(0.45, 0.35),
+        hits=(),
+        lufs=-17.0,
+        level=0.12,
+        hits_tol=(-0.015, 0.030),
+        hit_stems=("fx", "mus"),
     ):
-        """room=(seconds, wet) ; level = how much quiet passages are lifted (0 = leave silence alone) ; lufs = rough final loudness"""
+        """room=(seconds, wet) ; level = how much quiet passages are lifted (0 = leave silence alone) ; lufs = rough final loudness ; hit_stems = stems inspected for cue transients"""
         T = np.arange(s.N + 4 * SR) / SR
         ir = make_ir(room[0])
         out = np.zeros((s.N + 4 * SR, 2))
@@ -796,19 +803,56 @@ class Mix:
                 for i in range(int(s.dur))
             ),
         )
-        fx = np.abs(hp(stems["fx"].mean(1), 60))
-        w = 96
-        en = np.sqrt(np.convolve(fx**2, np.ones(w) / w, "same"))
-        ok = 0
-        for c in hits:
-            i = int(c * SR)
-            lo = en[max(0, i - int(0.06 * SR)) : max(1, i - int(0.016 * SR))].mean() + 1e-6
-            hi = en[max(0, i + int(hits_tol[0] * SR)) : i + int(hits_tol[1] * SR)].max()
-            good = hi > 1.8 * lo and hi > 1e-4
-            ok += good
-            None if good else print(
-                f"  no clear hit at {c:.3f} s ({20 * np.log10(hi / lo):.1f} dB)"
-            )
         if len(hits):
+            active_stems = tuple(
+                (hit_stems,) if isinstance(hit_stems, str) else hit_stems
+            )
+            valid_stems = [k for k in active_stems if k in stems]
+            if not valid_stems:
+                valid_stems = ["fx"]
+            w = 96
+            win = np.ones(w) / w
+
+            def _env(arr):
+                sig = np.abs(hp(arr.mean(1), 60))
+                return np.sqrt(np.convolve(sig**2, win, "same"))
+
+            stem_envs = {k: _env(stems[k]) for k in stems}
+            combined_env = (
+                _env(sum(stems[k] for k in valid_stems))
+                if len(valid_stems) > 1
+                else stem_envs[valid_stems[0]]
+            )
+            ok = 0
+            for cue in hits:
+                if isinstance(cue, (tuple, list)) and len(cue) == 2 and isinstance(cue[0], str):
+                    target_stems = [cue[0]] if cue[0] in stem_envs else valid_stems
+                    c = float(cue[1])
+                    envs = [stem_envs[k] for k in target_stems]
+                else:
+                    c = float(cue)
+                    envs = [stem_envs[k] for k in valid_stems]
+                    if len(valid_stems) > 1:
+                        envs.append(combined_env)
+                i = int(c * SR)
+                good = False
+                best_ratio = 0.0
+                for en in envs:
+                    lo_slice = en[max(0, i - int(0.06 * SR)) : max(1, i - int(0.016 * SR))]
+                    hi_start = max(0, i + int(hits_tol[0] * SR))
+                    hi_end = min(len(en), max(hi_start + 1, i + int(hits_tol[1] * SR)))
+                    hi_slice = en[hi_start:hi_end]
+                    lo = (lo_slice.mean() if len(lo_slice) else 0.0) + 1e-6
+                    hi = hi_slice.max() if len(hi_slice) else 0.0
+                    ratio = hi / lo
+                    if ratio > best_ratio:
+                        best_ratio = ratio
+                    if hi > 1.8 * lo and hi > 1e-4:
+                        good = True
+                        break
+                ok += good
+                None if good else print(
+                    f"  no clear hit at {c:.3f} s ({20 * np.log10(max(best_ratio, 1e-6)):.1f} dB)"
+                )
             print(f"hits on cue: {ok}/{len(hits)}")
         return stems

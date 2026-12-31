@@ -1152,6 +1152,623 @@ export function formatCoherenceReport(result) {
 }
 
 // ---------------------------------------------------------------------------
+// 5b. Canonical Core Contract & Caveat-Lock Helpers
+// ---------------------------------------------------------------------------
+
+const CONTRACT_STOPWORDS = new Set([
+  "the", "and", "for", "that", "this", "these", "those", "with", "from", "into",
+  "over", "under", "more", "less", "than", "have", "has", "had", "been", "were",
+  "was", "are", "their", "there", "which", "where", "when", "while", "such",
+  "also", "very", "just", "most", "some", "each", "both", "does", "will", "would",
+  "could", "should", "can", "may", "not", "all", "any", "but", "yet", "per",
+  "its", "our", "your", "out", "off", "across", "within", "during", "about",
+]);
+
+const CAVEAT_FRAMING_WORDS = new Set([
+  "only", "covers", "cover", "covering", "includes", "include", "including",
+  "based", "assumes", "assume", "assuming", "measured", "representative",
+  "sample", "data", "limit", "limited", "scenario", "study", "report",
+  "story", "results", "figure", "figures", "created", "illustrative",
+]);
+
+const ONES_WORDS = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+  "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+  "seventeen", "eighteen", "nineteen",
+];
+const TENS_WORDS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+function intToWords(n) {
+  if (!Number.isInteger(n) || n < 0 || n >= 1000) return null;
+  if (n < 20) return ONES_WORDS[n];
+  if (n < 100) {
+    const t = Math.floor(n / 10);
+    const r = n % 10;
+    return r ? `${TENS_WORDS[t]} ${ONES_WORDS[r]}` : TENS_WORDS[t];
+  }
+  const h = Math.floor(n / 100);
+  const rem = n % 100;
+  return rem ? `${ONES_WORDS[h]} hundred ${intToWords(rem)}` : `${ONES_WORDS[h]} hundred`;
+}
+
+function numberToEnglishVariants(num) {
+  if (!Number.isFinite(num) || num < 0 || num >= 1000) return [];
+  const out = new Set();
+  const s = String(num);
+  if (s.includes(".")) {
+    const [intPart, fracPart] = s.split(".");
+    const iw = intToWords(Number(intPart));
+    if (iw) {
+      const fw = [...fracPart].map((d) => ONES_WORDS[Number(d)]).join(" ");
+      out.add(`${iw} point ${fw}`);
+    }
+  } else {
+    const w = intToWords(num);
+    if (w) {
+      out.add(w);
+      if (w.includes(" ")) out.add(w.replace(/\s+/g, "-"));
+    }
+  }
+  return [...out];
+}
+
+function stripHtmlForContract(text) {
+  return String(text || "")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&middot;/gi, "·")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractCaveatKeywords(text) {
+  const tokens = String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/[\s-]+/)
+    .filter(Boolean);
+  const base = tokens.filter(
+    (w) => (w.length >= 3 || /^\d+$/.test(w)) && !CONTRACT_STOPWORDS.has(w),
+  );
+  const distinctive = base.filter((w) => !CAVEAT_FRAMING_WORDS.has(w));
+  return [...new Set(distinctive.length >= 2 ? distinctive : base)];
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeUnit(unit) {
+  const u = String(unit || "").trim();
+  if (!u) return "text";
+  const lower = u.toLowerCase();
+  if (lower === "%" || lower === "pct" || lower === "percent") return "percent";
+  if (lower === "min" || lower === "mins" || lower === "minute" || lower === "minutes") return "minutes";
+  if (lower === "h" || lower === "hr" || lower === "hrs" || lower === "hour" || lower === "hours") return "hours";
+  if (lower === "yr" || lower === "yrs" || lower === "year" || lower === "years") return "years";
+  if (lower === "usd_m" || lower === "$m") return "USD_M";
+  if (lower === "mw" || lower === "megawatt" || lower === "megawatts") return "MW";
+  return u;
+}
+
+function extractSpokenFactsFromBeats(beats) {
+  const facts = [];
+  const seen = new Set();
+  const pushFact = (fact) => {
+    const key = `${fact.unit}:${String(fact.value).toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    facts.push(fact);
+  };
+
+  for (const beat of beats || []) {
+    const text = String(beat?.spoken || "");
+    if (!text) continue;
+
+    for (const q of extractQuantities(text)) {
+      if (q.isFraction) continue;
+      const unit = normalizeUnit(q.unit);
+      const display =
+        unit === "percent"
+          ? `${q.value}%`
+          : unit === "minutes"
+            ? `${q.value} min`
+            : `${q.value} ${unit}`;
+      pushFact({
+        id: `${beat.id}_${unit}_${String(q.value).replace(".", "_")}`,
+        value: q.value,
+        unit,
+        display,
+        aliases: [q.raw],
+        beatId: beat.id,
+        sourceId: beat.sources?.[0] || null,
+        origin: "inferred",
+      });
+    }
+
+    for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)\s*(M|million)\b/gi)) {
+      const value = Number(m[1]);
+      pushFact({
+        id: `${beat.id}_usd_m_${String(value).replace(".", "_")}`,
+        value,
+        unit: "USD_M",
+        display: `$${value}M`,
+        aliases: [m[0].trim()],
+        beatId: beat.id,
+        sourceId: beat.sources?.[0] || null,
+        origin: "inferred",
+      });
+    }
+
+    for (const m of text.matchAll(/\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(MW|megawatts?|ms|GW|kW)\b/gi)) {
+      const value = Number(m[1].replace(/,/g, ""));
+      const unit = normalizeUnit(m[2]);
+      pushFact({
+        id: `${beat.id}_${unit.toLowerCase()}_${String(value).replace(".", "_")}`,
+        value,
+        unit,
+        display: `${value} ${unit}`,
+        aliases: [m[0].trim()],
+        beatId: beat.id,
+        sourceId: beat.sources?.[0] || null,
+        origin: "inferred",
+      });
+    }
+
+    for (const code of extractCodes(text)) {
+      pushFact({
+        id: `${beat.id}_code_${code.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+        value: code,
+        unit: "code",
+        display: code,
+        aliases: [],
+        beatId: beat.id,
+        sourceId: beat.sources?.[0] || null,
+        origin: "inferred",
+      });
+    }
+  }
+
+  return facts;
+}
+
+export function extractCoreContract(story) {
+  const s = story || {};
+  const cc = s.coreContract && typeof s.coreContract === "object" ? s.coreContract : {};
+
+  let lockedFacts;
+  if (Array.isArray(cc.lockedFacts) && cc.lockedFacts.length > 0) {
+    lockedFacts = cc.lockedFacts.map((f, idx) => ({
+      id: f.id || f.key || `fact_${idx + 1}`,
+      value: f.value,
+      unit: normalizeUnit(f.unit),
+      display: String(f.display ?? f.value),
+      aliases: Array.isArray(f.aliases) ? f.aliases.map(String) : [],
+      beatId: f.beatId || null,
+      sourceId: f.sourceId || null,
+      origin: "explicit",
+    }));
+  } else {
+    lockedFacts = extractSpokenFactsFromBeats(s.beats);
+  }
+
+  const caveats = [];
+  const seenCaveats = new Set();
+  const addCaveat = (entry) => {
+    const text = String(entry.text || "").trim();
+    if (!text) return;
+    const norm = text.toLowerCase().replace(/\s+/g, " ");
+    if (seenCaveats.has(norm)) return;
+    seenCaveats.add(norm);
+    caveats.push({
+      id: entry.id || `caveat_${caveats.length + 1}`,
+      sourceId: entry.sourceId || null,
+      locator: entry.locator || null,
+      text,
+      keywords:
+        Array.isArray(entry.keywords) && entry.keywords.length
+          ? entry.keywords.map((k) => String(k).toLowerCase())
+          : extractCaveatKeywords(text),
+      origin: entry.origin,
+    });
+  };
+
+  if (Array.isArray(cc.caveats)) {
+    cc.caveats.forEach((c, idx) => {
+      if (typeof c === "string") {
+        addCaveat({ id: `contract_caveat_${idx + 1}`, text: c, origin: "coreContract" });
+      } else if (c && typeof c === "object") {
+        addCaveat({
+          id: c.id || `contract_caveat_${idx + 1}`,
+          sourceId: c.sourceId || null,
+          locator: c.locator || null,
+          text: c.text || c.limit || "",
+          keywords: c.keywords,
+          origin: "coreContract",
+        });
+      }
+    });
+  }
+
+  if (Array.isArray(s.sources)) {
+    for (const src of s.sources) {
+      if (typeof src?.limit === "string" && src.limit.trim()) {
+        addCaveat({
+          id: `source_${src.id || caveats.length + 1}`,
+          sourceId: src.id || null,
+          locator: src.locator || null,
+          text: src.limit,
+          origin: "source",
+        });
+      }
+    }
+  }
+
+  const semanticColors = {};
+  if (cc.semanticColors && typeof cc.semanticColors === "object") {
+    for (const [role, spec] of Object.entries(cc.semanticColors)) {
+      if (typeof spec === "string") {
+        semanticColors[role] = { meaning: "", hex: spec, dark: null, light: null, rgb: null };
+      } else if (spec && typeof spec === "object") {
+        semanticColors[role] = {
+          meaning: spec.meaning || "",
+          hex: spec.hex || null,
+          dark: spec.dark || null,
+          light: spec.light || null,
+          rgb: Array.isArray(spec.rgb) ? spec.rgb : null,
+        };
+      }
+    }
+  }
+
+  return {
+    title: s.title || cc.title || "",
+    version: cc.version ?? 1,
+    storyId: cc.storyId ?? null,
+    turningPointBeatId: cc.turningPointBeatId ?? null,
+    decision: cc.decision ?? null,
+    lockedFacts,
+    caveats,
+    semanticColors,
+  };
+}
+
+function buildFactTextVariants(fact) {
+  const variants = new Set();
+  const display = String(fact.display ?? fact.value).trim();
+  if (display) variants.add(display);
+  for (const alias of fact.aliases || []) {
+    if (String(alias).trim()) variants.add(String(alias).trim());
+  }
+
+  const val = fact.value;
+  const unit = normalizeUnit(fact.unit);
+  const num = typeof val === "number" ? val : Number(val);
+  const isNum = typeof val === "number" && Number.isFinite(val);
+  const wordForms = isNum ? numberToEnglishVariants(num) : [];
+
+  if (unit === "percent" && isNum) {
+    variants.add(`${num}%`);
+    variants.add(`-${num}%`);
+    variants.add(`−${num}%`);
+    variants.add(`${num} percent`);
+    for (const w of wordForms) variants.add(`${w} percent`);
+  } else if (unit === "minutes" && isNum) {
+    variants.add(`${num} min`);
+    variants.add(`${num} mins`);
+    variants.add(`${num} minute`);
+    variants.add(`${num} minutes`);
+    variants.add(`${num}-minute`);
+    variants.add(`${num}m`);
+    for (const w of wordForms) {
+      variants.add(`${w} minutes`);
+      variants.add(`${w}-minute`);
+    }
+  } else if (unit === "hours" && isNum) {
+    variants.add(`${num} h`);
+    variants.add(`${num} hr`);
+    variants.add(`${num} hrs`);
+    variants.add(`${num} hour`);
+    variants.add(`${num} hours`);
+    variants.add(`${num}-hour`);
+    for (const w of wordForms) {
+      variants.add(`${w} hours`);
+      variants.add(`${w}-hour`);
+    }
+  } else if (unit === "years" && isNum) {
+    variants.add(`${num} yr`);
+    variants.add(`${num} yrs`);
+    variants.add(`${num} year`);
+    variants.add(`${num} years`);
+    variants.add(`${num}-year`);
+    for (const w of wordForms) {
+      variants.add(`${w} years`);
+      variants.add(`${w}-year`);
+    }
+  } else if (unit === "USD_M" && isNum) {
+    variants.add(`$${num}M`);
+    variants.add(`$${num} million`);
+    variants.add(`${num} million dollars`);
+    for (const w of wordForms) {
+      variants.add(`${w} million`);
+      variants.add(`${w} million dollars`);
+    }
+  } else if (unit === "MW" && isNum) {
+    variants.add(`${num} MW`);
+    variants.add(`${num}MW`);
+    variants.add(`${num} megawatts`);
+    variants.add(`${num} megawatt`);
+    for (const w of wordForms) {
+      variants.add(`${w} megawatts`);
+      variants.add(`${w} megawatt`);
+    }
+  } else if (unit === "time") {
+    const tStr = String(val).trim();
+    variants.add(tStr);
+    const bare = tStr.replace(/\s*(?:AM|PM|A\.M\.|P\.M\.)\b/i, "").trim();
+    if (bare) variants.add(bare);
+  } else if (unit === "count" && isNum) {
+    const tokens = display.split(/\s+/).filter(Boolean);
+    const noun = tokens.length > 1 ? tokens[tokens.length - 1] : "";
+    const phraseRest = tokens.slice(1).join(" ");
+    if (phraseRest) {
+      variants.add(`${num} ${phraseRest}`);
+      for (const w of wordForms) variants.add(`${w} ${phraseRest}`);
+    }
+    if (noun) {
+      variants.add(`${num} ${noun}`);
+      for (const w of wordForms) variants.add(`${w} ${noun}`);
+    }
+  } else if (isNum && unit && unit !== "text") {
+    variants.add(`${num} ${unit}`);
+    variants.add(`${num}${unit}`);
+  } else if (val !== undefined && val !== null) {
+    variants.add(String(val));
+  }
+
+  return [...variants].filter(Boolean);
+}
+
+function variantPresent(haystack, variant) {
+  const v = String(variant).trim();
+  if (!v) return false;
+  const startsWord = /^[A-Za-z0-9]/.test(v);
+  const endsWord = /[A-Za-z0-9]$/.test(v);
+  const pattern = `${startsWord ? "\\b" : ""}${escapeRegExp(v).replace(/\\ /g, "\\s+")}${endsWord ? "\\b" : ""}`;
+  return new RegExp(pattern, "i").test(haystack);
+}
+
+function extractUnitMeasurements(text, unit) {
+  const normUnit = normalizeUnit(unit);
+  const out = [];
+  if (normUnit === "percent" || normUnit === "minutes" || normUnit === "hours") {
+    for (const q of extractQuantities(text)) {
+      if (q.unit === normUnit && !q.isFraction) {
+        out.push({ value: q.value, raw: q.raw });
+      }
+    }
+    return out;
+  }
+  if (normUnit === "USD_M") {
+    for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)\s*(?:M|million)\b/gi)) {
+      out.push({ value: Number(m[1]), raw: m[0].trim() });
+    }
+    return out;
+  }
+  if (normUnit === "MW") {
+    for (const m of text.matchAll(/\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:MW|megawatts?)\b/gi)) {
+      out.push({ value: Number(m[1].replace(/,/g, "")), raw: m[0].trim() });
+    }
+    return out;
+  }
+  if (normUnit === "years") {
+    for (const m of text.matchAll(/\b(\d+(?:\.\d+)?)(?:\s+|-)(?:yr|yrs|year|years)\b/gi)) {
+      out.push({ value: Number(m[1]), raw: m[0].trim() });
+    }
+    return out;
+  }
+  if (normUnit && normUnit !== "text" && normUnit !== "count" && normUnit !== "time" && normUnit !== "code") {
+    const re = new RegExp(`\\b(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*${escapeRegExp(normUnit)}\\b`, "gi");
+    for (const m of text.matchAll(re)) {
+      out.push({ value: Number(m[1].replace(/,/g, "")), raw: m[0].trim() });
+    }
+  }
+  return out;
+}
+
+export function checkArtifactContract(storyOrContract, artifactText, options = {}) {
+  const contract =
+    storyOrContract &&
+    Array.isArray(storyOrContract.lockedFacts) &&
+    Array.isArray(storyOrContract.caveats) &&
+    !Array.isArray(storyOrContract.beats)
+      ? storyOrContract
+      : extractCoreContract(storyOrContract);
+
+  const strict = Boolean(options.strict);
+  const artifactName = options.artifactName || "artifact";
+  const requireCaveats = options.requireCaveats !== false;
+  const minCaveatKeywordRatio = Number(options.minCaveatKeywordRatio ?? 0.35);
+  const rawText = String(artifactText || "");
+  const visible = stripHtmlForContract(rawText);
+  const visibleLower = visible.toLowerCase();
+  const visibleTokens = new Set(
+    visibleLower
+      .replace(/[^a-z0-9\s-]/g, " ")
+      .split(/[\s-]+/)
+      .filter(Boolean),
+  );
+
+  const findings = [];
+  const unitCache = new Map();
+  const getUnitValues = (unit) => {
+    const u = normalizeUnit(unit);
+    if (!unitCache.has(u)) unitCache.set(u, extractUnitMeasurements(visible, u));
+    return unitCache.get(u);
+  };
+
+  const lockedValuesByUnit = new Map();
+  for (const fact of contract.lockedFacts) {
+    if (typeof fact.value === "number" && Number.isFinite(fact.value)) {
+      const u = normalizeUnit(fact.unit);
+      if (!lockedValuesByUnit.has(u)) lockedValuesByUnit.set(u, []);
+      lockedValuesByUnit.get(u).push(fact.value);
+    }
+  }
+
+  let matchedFacts = 0;
+  for (const fact of contract.lockedFacts) {
+    const variants = buildFactTextVariants(fact);
+    let present = variants.some((v) => variantPresent(visible, v));
+    const unit = normalizeUnit(fact.unit);
+
+    if (!present && typeof fact.value === "number" && Number.isFinite(fact.value)) {
+      const measured = getUnitValues(unit);
+      present = measured.some((m) => Math.abs(m.value - fact.value) <= 0.15);
+    }
+
+    if (present) {
+      matchedFacts++;
+      continue;
+    }
+
+    let drifted = null;
+    if (typeof fact.value === "number" && Number.isFinite(fact.value)) {
+      const measured = getUnitValues(unit);
+      const lockedNums = lockedValuesByUnit.get(unit) || [];
+      const unmatched = measured.filter(
+        (m) => !lockedNums.some((lv) => Math.abs(lv - m.value) <= 0.15),
+      );
+      if (unmatched.length > 0) {
+        drifted = unmatched.reduce((best, cur) =>
+          Math.abs(cur.value - fact.value) < Math.abs(best.value - fact.value) ? cur : best,
+        );
+      }
+    }
+
+    if (drifted) {
+      findings.push({
+        rule: "contract-fact-drift",
+        severity: "error",
+        factId: fact.id,
+        beatId: fact.beatId || null,
+        message: `Artifact "${artifactName}" drifts on locked fact "${fact.display}" (${fact.id}): found "${drifted.raw}" instead.`,
+      });
+    } else {
+      findings.push({
+        rule: "contract-fact-missing",
+        severity: "error",
+        factId: fact.id,
+        beatId: fact.beatId || null,
+        message: `Artifact "${artifactName}" omits locked fact "${fact.display}" (${fact.id}).`,
+      });
+    }
+  }
+
+  let checkedCaveats = 0;
+  let matchedCaveats = 0;
+  if (requireCaveats) {
+    for (const caveat of contract.caveats) {
+      checkedCaveats++;
+      const normCaveat = caveat.text.toLowerCase().replace(/\s+/g, " ").trim();
+      const exactHit = visibleLower.includes(normCaveat);
+      const kws = caveat.keywords || [];
+      const hits = kws.filter((kw) => visibleTokens.has(kw)).length;
+      const ratio = kws.length ? hits / kws.length : 0;
+      const minHits = Math.min(2, kws.length);
+      const preserved = exactHit || (kws.length > 0 && hits >= minHits && ratio >= minCaveatKeywordRatio);
+
+      if (preserved) {
+        matchedCaveats++;
+      } else {
+        findings.push({
+          rule: "contract-caveat-dropped",
+          severity: strict ? "error" : "warn",
+          caveatId: caveat.id,
+          sourceId: caveat.sourceId || null,
+          beatId: null,
+          message: `Artifact "${artifactName}" drops source caveat${caveat.sourceId ? ` (${caveat.sourceId})` : ""}: "${caveat.text}"`,
+        });
+      }
+    }
+  }
+
+  const colorEntries = Object.entries(contract.semanticColors || {});
+  const shouldCheckColors =
+    colorEntries.length > 0 &&
+    (options.checkColors === true ||
+      Boolean(options.paletteMode) ||
+      (options.checkColors !== false && /#[0-9a-f]{3,6}\b/i.test(rawText)));
+
+  let checkedColors = 0;
+  let matchedColors = 0;
+  if (shouldCheckColors) {
+    const mode = options.paletteMode || "any";
+    const rawLower = rawText.toLowerCase();
+    for (const [role, spec] of colorEntries) {
+      const expected = [];
+      if (mode === "light") {
+        if (spec.light) expected.push(spec.light);
+        else if (spec.hex) expected.push(spec.hex);
+      } else if (mode === "dark") {
+        if (spec.dark) expected.push(spec.dark);
+        else if (spec.hex) expected.push(spec.hex);
+      } else {
+        for (const h of [spec.dark, spec.light, spec.hex]) {
+          if (h) expected.push(h);
+        }
+      }
+      if (!expected.length) continue;
+      checkedColors++;
+
+      let found = expected.some((hex) => rawLower.includes(String(hex).toLowerCase()));
+      if (!found && Array.isArray(spec.rgb) && spec.rgb.length === 3 && mode !== "light") {
+        const rgbRe = new RegExp(`rgb\\(\\s*${spec.rgb[0]}\\s*,\\s*${spec.rgb[1]}\\s*,\\s*${spec.rgb[2]}\\s*\\)`, "i");
+        found = rgbRe.test(rawText);
+      }
+
+      if (found) {
+        matchedColors++;
+      } else {
+        findings.push({
+          rule: "contract-color-drift",
+          severity: strict ? "error" : "warn",
+          role,
+          beatId: null,
+          message: `Artifact "${artifactName}" is missing semantic color role "${role}" (expected ${expected.join(" or ")}).`,
+        });
+      }
+    }
+  }
+
+  const errors = findings.filter((f) => f.severity === "error");
+  const warnings = findings.filter((f) => f.severity === "warn");
+
+  return {
+    artifact: artifactName,
+    title: contract.title,
+    ok: errors.length === 0,
+    strict,
+    errorCount: errors.length,
+    warningCount: warnings.length,
+    checkedFacts: contract.lockedFacts.length,
+    matchedFacts,
+    checkedCaveats,
+    matchedCaveats,
+    checkedColors,
+    matchedColors,
+    findings,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // 6. CLI Runner
 // ---------------------------------------------------------------------------
 
