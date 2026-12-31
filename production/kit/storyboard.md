@@ -33,10 +33,11 @@ The cuts are the same in every look. The camera and the staging are not: each lo
 
 1. One idea per picture. Most scenes need one or two. Cut where the thought turns, on the sentence that turns it.
 2. Decide what each picture says that the words do not. A picture that only repeats the words is wasted.
-3. Vary the framing for a reason: a wide to know where we are, a face for a feeling, a close object for the thing that matters. Let the last picture answer the first.
+3. Vary the framing for a reason across the 6 cinema shot scales (`MACRO_WORLD`, `HERO_STAT`, `DATA_PROOF`, `HUMAN_ARTIFACT`, `TENSION_CONTRAST`, `QUIET_BREATH`): a wide to know where we are, a monumental stat for a shock, an empirical curve for proof, a human artifact for texture, a contrast split for the turn, and a `QUIET_BREATH` trough so the room can exhale. Never repeat the same shot scale back-to-back, and let the last picture answer the first.
 4. Keep the reveal out of every picture before its sentence, and out of the strip as far as you can: all pictures are visible under the film.
-5. Pictures must stay true under every offered line. No captions or headlines. Lettering belongs only on things in the story, and only when every version says it.
+5. Pictures must stay true under every offered line. No captions or headlines. Lettering belongs only on things in the story, and only when every version says it—keep every micro-label at `>= 18px` at 1080p so it stays legible on small screens.
 6. Nothing impossible. Where people stand, how many there are and what the clock says must hold from picture to picture. One mistake costs the listeners' trust.
+7. For Short Film Mode, decouple picture cuts from `0ms` spoken boundaries with Walter Murch J/L-cuts (`+0.6s..+1.1s` voice leads into reveals/pivots, `-0.6s..-1.0s` visual lingers after shock stats or entering `QUIET_BREATH`) instead of uniform slide crossfades. Audit the beat plan with `npm run cinema:lint -- --plan <plan.json> --strict` and compile the timeline + WebVTT sidecar with `npm run cinema:cut -- --plan <plan.json> --out build/NAME/timeline.json`.
 
 ## The story sheets
 

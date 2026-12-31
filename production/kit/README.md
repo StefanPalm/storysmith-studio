@@ -19,9 +19,11 @@ You need Node 20 or later, `npm install`, `npx playwright install chromium`, ffm
 | `limbs.js`, `hands.js` | Real elbows, knees and fingers. `people.js` brings them along. `inHand` places a thing in a hand                                                                                                                                                              |
 | `acting.js`            | `base` pose, `attend` (eyes first, the head follows in a small dip, a blink hides the turn), `walk`, `reach` (a hand at a point in the world), `plant` (feet that stay put), `hop`, `place`                                                                   |
 | `stage.js`             | `film({ frames, shots, act, light, grade })`. Every frame averages many samples over the lens, the shutter and the lights, so focus, motion and shadows are soft. Hair and cloth settle afresh at each cut (`lagFrom`). `haze` makes light visible in the air |
-| `foley.py`             | Synthesised steps, wood, cloth, breath, glass, rain, ice, piano, hum, strings and rooms. `Mix` ducks under the voice, prints what is loudest each second and checks that hits land on their cue                                                               |
+| `foley.py`             | Synthesised steps, wood, cloth, breath, glass, rain, ice, piano, hum, strings and rooms. `Mix` ducks under the voice, prints what is loudest each second, checks cue transients, and supports two-pass linear EBU R128 `loudnorm` (`--linear-loudnorm`, `LRA=7`, `-16 LUFS`) so `QUIET_BREATH` troughs stay hushed |
+| `shot-grammar.mjs`     | Zero-dependency 6-scale Shot-Scale Grammar & Monotony Linter (`npm run cinema:lint`): audits `MACRO_WORLD`/`HERO_STAT`/`DATA_PROOF`/`HUMAN_ARTIFACT`/`TENSION_CONTRAST`/`QUIET_BREATH` variety, missing breaths, flat motion variance, `0ms` A/V cut lock, uniform transitions, and `<18px` micro-label legibility, emitting a Pacing Heartbeat report + `0–100` health score |
+| `cinema-cut.mjs`       | Zero-dependency Walter Murch J/L-Cut Timeline Compiler (`npm run cinema:cut`): snaps J-cut audio leads (`+0.6s..+1.1s`) and L-cut visual lingers (`-0.6s..-1.0s`) to narrative word/clause anchors, emits beat-matched micro-transitions (`clean_cut`, `camera_push_through`, `darkness_breath`, `match_dissolve`), sonic bridge cues, automatic WebVTT sidecar captions (`.vtt`), and an optional offline interactive NLE pacing heartbeat HTML visualizer (`--heartbeat`) |
 | `render.mjs`           | Contact sheets, stills, storyboards, two checks and the finished picture. Run it without arguments for help                                                                                                                                                   |
-| `render-canvas.mjs`    | Deterministic 1920×1080 Canvas2D / HTML short-film renderer (`window.renderFrame(t)`) with `yuv420p` TV-range H.264 encoding, optional stereo AAC audio muxing, and a Canvas-composited 12-frame blind-critic contact sheet (no `ffmpeg` `drawtext` required) |
+| `render-canvas.mjs`    | Deterministic 1920×1080 Canvas2D / HTML short-film renderer (`window.renderFrame(t)`) with optional `--cinema-plan` (`window.__CINEMA_TIMELINE__`) injection, `yuv420p` TV-range H.264 encoding, optional stereo AAC audio muxing, and a Canvas-composited 12-frame blind-critic contact sheet (no `ffmpeg` `drawtext` required) |
 | `critic.md`            | The brief for a first-time viewer. See [the critic](#the-critic). `critic-board.md` is the one for a character or 3D storyboard; `critic-graphic.md` is the blind graphic-design rubric for non-character business, tech and strategy talks                   |
 
 The worked example is [The Little Step](../little-step/README.md): `film.js` (shots and acting), `set.js` (the place) and `score.py` (sound). Copy its shape, not its story, room or people. The cast is a starting point too: change it until it belongs to this speaker's story.
@@ -96,22 +98,30 @@ Two rounds are standard. Add a third for work that really matters. Stop when the
 
 The critic sees still frames. It cannot judge motion or hear sound. `--jumps` finds parts that teleport and the `Mix` report shows what lands on its cue, but only a person watching and listening can say how it feels.
 
-## Short Film Mode (`render-canvas.mjs`)
+## Short Film Mode (`render-canvas.mjs` + Cinema Cut)
 
-For a standalone 60–90 second async short film drawn in Canvas2D or self-contained HTML (zero slide chrome, one continuous visual world, 12–20 timed visual morphs per minute):
+For a standalone 60–90 second async short film drawn in Canvas2D or self-contained HTML (zero slide chrome, one continuous visual world, 12–20 timed visual morphs per minute), use varied shot scales, Walter Murch J/L-cut cinema pacing, and two-pass linear `loudnorm` by default:
 
 1. **Validate the script preset:** `node skills/story-architecture/scripts/check.mjs projects/NAME/story.json --mode short-film` enforces the `<= 185` spoken word ceiling, at least one deliberate pause (`>= 0.8s`), and zero slide-chrome tokens in visual directions.
-2. **Synthesize narration first:** `preview/voice.py` writes `track.wav` and `timing.json` including film-absolute sentence boundaries (`sentences: [{ text, start, end, duration }]`). Choreograph every visual morph in `window.renderFrame(t)` against those timestamps.
-3. **Score and duck the room:** Build atmosphere, tactile hits and tonal cues in `foley.py`. Use `m.voice('track.wav', duck=0.55)` (in the `0.55–0.65` range so speech stays unmistakably forward) and carve a pre-reveal drop with `m.hush(start, end, depth=0.1)` right before the central turn so the reveal lands in near-silence.
-4. **Render the contact sheet and film:**
+2. **Synthesize narration first:** `preview/voice.py` writes `track.wav` and `timing.json` including film-absolute sentence boundaries (`sentences: [{ text, start, end, duration }]`).
+3. **Compile & lint the Cinema Cut timeline:** Assign varied shot scales (`MACRO_WORLD`, `HERO_STAT`, `DATA_PROOF`, `HUMAN_ARTIFACT`, `TENSION_CONTRAST`, `QUIET_BREATH`) with `>= 18px` micro-labels, compile word/clause-anchored J/L-cuts (`+0.6s..+1.1s` voice leads, `-0.6s..-1.0s` visual lingers), beat-matched micro-transitions, sonic bridges, and an automatic WebVTT sidecar (`.vtt`), then gate pacing before rendering:
+
+```sh
+npm run cinema:cut -- --plan projects/NAME/story.json --timing build/NAME/timing.json \
+  --out build/NAME/timeline.json --vtt build/NAME/film.vtt --heartbeat build/NAME/heartbeat.html
+npm run cinema:lint -- --plan build/NAME/timeline.json --strict
+```
+
+4. **Score and master with two-pass linear `loudnorm`:** Build atmosphere, tactile hits, J/L sonic bridges, and tonal cues in `foley.py` / `score-presets.py`. Use `m.voice('track.wav', duck=0.58)` (in the `0.55–0.65` range so speech stays unmistakably forward), carve `QUIET_BREATH` drops with `m.hush(start, end, depth=0.1)`, and finish with two-pass linear EBU R128 loudness (`m.write('mix.wav', linear_loudnorm=True)` or `python3 production/kit/foley.py --linear-loudnorm --in mix.wav --out master.wav --lra 7`) so `QUIET_BREATH` troughs stay hushed while hitting `-16.0 LUFS` / `-1.5 dBTP`.
+5. **Render the contact sheet and film:**
 
 ```sh
 npm run render:canvas -- projects/NAME/film.html \
-  --duration 77 --fps 30 --audio build/NAME/mix.wav \
+  --cinema-plan build/NAME/timeline.json --fps 30 --audio build/NAME/master.wav \
   --out build/NAME/film.mp4 --sheet build/NAME/critic-sheet.jpg
 ```
 
-`render-canvas.mjs` pipes frames to `ffmpeg` with `-vf format=yuv420p -color_range tv -crf 20` (avoiding `yuvj420p` bloat and ensuring QuickTime/browser compatibility) and composites the 12-frame contact sheet with crisp timestamp badges directly in HTML Canvas so it never depends on `ffmpeg` having `libfreetype`/`drawtext`. Run at least one blind-critic pass on `--sheet` and one repair round before final delivery.
+`render-canvas.mjs` injects the compiled J/L-cut boundaries into `window.__CINEMA_TIMELINE__`, pipes frames to `ffmpeg` with `-vf format=yuv420p -color_range tv -crf 20` (avoiding `yuvj420p` bloat and ensuring QuickTime/browser compatibility), and composites the 12-frame contact sheet with crisp timestamp badges directly in HTML Canvas so it never depends on `ffmpeg` having `libfreetype`/`drawtext`. Run at least one blind-critic pass on `--sheet` and one repair round before final delivery.
 
 ## Cinematic Data Choreography (`story-charts.js`)
 
