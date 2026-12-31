@@ -22,7 +22,28 @@ import {
   selectSheetTimestamps,
   buildFfmpegArgs,
   renderContactSheetHtml,
+  resolveCinemaTimeline,
 } from "./production/kit/render-canvas.mjs";
+import {
+  SHOT_SCALES,
+  VALID_SCALES,
+  MIN_MICRO_LABEL_PX,
+  analyzePacing,
+  classifyShotScale,
+  parseArgs as parseShotGrammarArgs,
+  buildSelfTestFixtures as buildShotGrammarFixtures,
+  runSelfTest as runShotGrammarSelfTest,
+} from "./production/kit/shot-grammar.mjs";
+import {
+  TRANSITION_SPECS,
+  LOUDNORM_SPEC,
+  compileCinemaTimeline,
+  generateWebVtt,
+  renderHeartbeatHtml,
+  parseArgs as parseCinemaCutArgs,
+  buildSelfTestPlan as buildCinemaCutSelfTestPlan,
+  runSelfTest as runCinemaCutSelfTest,
+} from "./production/kit/cinema-cut.mjs";
 import {
   parseArgs as parseDeliverAudioArgs,
   buildChapterMetadata,
@@ -2517,6 +2538,196 @@ test("rehearsal/eye-physics.py exists, exposes physics CLI flags, and passes --h
     { encoding: "utf8" },
   );
   assert(selfTestOut.includes("PASSED"));
+});
+
+test("shot-grammar.mjs detects monotony, <18px micro-labels, and rigid A/V lock while scoring clean 6-scale cinema plans 100/100", () => {
+  assert.equal(VALID_SCALES.length, 6);
+  assert.equal(MIN_MICRO_LABEL_PX, 18);
+  assert.deepEqual(VALID_SCALES, [
+    "MACRO_WORLD",
+    "HERO_STAT",
+    "DATA_PROOF",
+    "HUMAN_ARTIFACT",
+    "TENSION_CONTRAST",
+    "QUIET_BREATH",
+  ]);
+
+  const cli = parseShotGrammarArgs(["--plan", "plan.json", "--json", "hb.json", "--strict"]);
+  assert.equal(cli.plan, "plan.json");
+  assert.equal(cli.jsonOut, "hb.json");
+  assert.equal(cli.strict, true);
+  assert.throws(() => parseShotGrammarArgs(["--bogus"]), /Unknown option/);
+
+  // Explicit classification respects valid scales and infers scales when omitted
+  assert.equal(classifyShotScale({ shotScale: "HERO_STAT" }, 0, 5), "HERO_STAT");
+  assert.equal(classifyShotScale({ id: "exhale", pause: 1.4, spoken: "Hold here." }, 2, 5), "QUIET_BREATH");
+  assert.equal(classifyShotScale({ id: "dispatch-log", spoken: "One operator note." }, 2, 5), "HUMAN_ARTIFACT");
+
+  const { monotonousPlan, cinemaPlan } = buildShotGrammarFixtures();
+  const bad = analyzePacing(monotonousPlan);
+  const badCodes = new Set(bad.diagnostics.map((d) => d.code));
+  assert(badCodes.has("CONSECUTIVE_SCALE_REPEAT"));
+  assert(badCodes.has("NO_QUIET_BREATH_IN_FILM"));
+  assert(badCodes.has("FLAT_PACING_VARIANCE"));
+  assert(badCodes.has("RIGID_AV_LOCK"));
+  assert(badCodes.has("UNIFORM_TRANSITIONS"));
+  assert(badCodes.has("MICRO_LABEL_BELOW_FLOOR"));
+  assert(bad.summary.microLabelViolationCount >= 2);
+  assert(bad.summary.healthScore < 40);
+
+  // Adding a single <18px label to an otherwise clean cinema plan must trigger MICRO_LABEL_BELOW_FLOOR and drop score
+  const microLabelPlan = structuredClone(cinemaPlan);
+  microLabelPlan.beats[2].labels = [{ text: "axis-tick", fontSizePx: 13 }];
+  const withTinyLabel = analyzePacing(microLabelPlan);
+  assert(withTinyLabel.diagnostics.some((d) => d.code === "MICRO_LABEL_BELOW_FLOOR" && d.measuredPx === 13));
+  assert(withTinyLabel.summary.healthScore < 100);
+
+  // Clean 6-scale cinema plan achieves 100/100 with 0 violations and detailed pacing series
+  const good = analyzePacing(cinemaPlan);
+  assert.equal(good.diagnostics.length, 0);
+  assert.equal(good.summary.healthScore, 100);
+  assert.equal(good.summary.cinemaRhythmScore, 100);
+  assert.equal(good.summary.uniqueScaleCount, 6);
+  assert.equal(good.summary.lockedCutCount, 0);
+  assert(good.series.length > 100);
+  assert(good.series.some((pt) => pt.avOverlap === true));
+
+  const selfRes = runShotGrammarSelfTest();
+  assert.equal(selfRes.passed, true);
+  assert.equal(selfRes.cinemaScore, 100);
+});
+
+test("cinema-cut.mjs compiles clause-anchored J/L-cut timelines, sonic bridges, WebVTT sidecars, and zero-URL heartbeat HTML", () => {
+  const cli = parseCinemaCutArgs([
+    "--plan",
+    "plan.json",
+    "--out",
+    "build/tl.json",
+    "--vtt",
+    "build/film.vtt",
+    "--heartbeat",
+    "build/hb.html",
+  ]);
+  assert.equal(cli.plan, "plan.json");
+  assert.equal(cli.out, "build/tl.json");
+  assert.equal(cli.vtt, "build/film.vtt");
+  assert.equal(cli.heartbeat, "build/hb.html");
+  assert.throws(() => parseCinemaCutArgs(["--mode", "invalid"]), /--mode must be/);
+
+  const plan = buildCinemaCutSelfTestPlan();
+  const timeline = compileCinemaTimeline(plan, null, { mode: "cinema", fps: 30 });
+  assert.equal(timeline.heartbeat.summary.healthScore, 100);
+  assert.equal(timeline.heartbeat.diagnostics.length, 0);
+  assert(timeline.heartbeat.summary.jCutCount >= 2);
+  assert(timeline.heartbeat.summary.lCutCount >= 2);
+  assert.equal(timeline.heartbeat.summary.lockedCutCount, 0);
+
+  // Verify J/L-cut overlap math and contiguous visual coverage
+  assert.equal(timeline.beats[0].visualStart, 0);
+  assert.equal(timeline.beats[timeline.beats.length - 1].visualEnd, timeline.durationSec);
+  for (let i = 1; i < timeline.beats.length; i++) {
+    const prev = timeline.beats[i - 1];
+    const curr = timeline.beats[i];
+    assert(Math.abs(curr.visualStart - prev.visualEnd) <= 0.002, `Visual continuity failed at ${curr.id}`);
+    assert(
+      Math.abs(curr.visualStart - (curr.audioStart + curr.avOffsetSec)) <= 0.002,
+      `Offset math failed at ${curr.id}`,
+    );
+    if (curr.cutType === "J_CUT") {
+      assert(curr.avOffsetSec >= 0.6 && curr.avOffsetSec <= 1.1, `J-cut offset out of range: ${curr.avOffsetSec}`);
+    } else if (curr.cutType === "L_CUT") {
+      assert(curr.avOffsetSec <= -0.6 && curr.avOffsetSec >= -1.0, `L-cut offset out of range: ${curr.avOffsetSec}`);
+    }
+    assert(curr.anchor && curr.anchor.token, `Missing word/clause anchor at ${curr.id}`);
+    assert(Object.prototype.hasOwnProperty.call(TRANSITION_SPECS, curr.transition));
+  }
+
+  // Verify narrative-driven cut direction allows consecutive J-cuts on rising reveals (not mechanical alternation)
+  const risingTensionPlan = {
+    title: "Rising Tension Sequence",
+    beats: [
+      { id: "open", shotScale: "MACRO_WORLD", spoken: "Four regions ran at steady baseline load.", seconds: 6.5 },
+      { id: "stat", shotScale: "HERO_STAT", spoken: "Suddenly, ninety thousand circuits tripped together.", seconds: 6.5 },
+      { id: "contrast", shotScale: "TENSION_CONTRAST", spoken: "Instead of recovering in seconds, the grid split in half.", seconds: 7.0 },
+      { id: "breath", shotScale: "QUIET_BREATH", spoken: "Silence filled the control room.", seconds: 6.0 },
+    ],
+  };
+  const risingTl = compileCinemaTimeline(risingTensionPlan);
+  assert.equal(risingTl.beats[1].cutType, "J_CUT", "HERO_STAT reveal should use J-cut audio lead");
+  assert.equal(risingTl.beats[2].cutType, "J_CUT", "TENSION_CONTRAST turn should allow consecutive J-cut");
+  assert.equal(risingTl.beats[3].cutType, "L_CUT", "QUIET_BREATH exhale should use L-cut visual linger");
+
+  // Sonic bridges and Layer 1 two-pass linear loudnorm compatibility
+  assert.equal(timeline.sonicBridges.length, timeline.beats.length - 1);
+  assert.equal(timeline.soundSpec.scorePresetsCompatible, true);
+  assert.deepEqual(timeline.soundSpec.loudnorm, LOUDNORM_SPEC);
+  assert.equal(timeline.soundSpec.loudnorm.mode, "linear-two-pass");
+  assert.equal(timeline.soundSpec.loudnorm.lra, 7);
+  assert(timeline.soundSpec.hushWindows.length >= 1);
+
+  // Automatic WebVTT sidecar captions
+  const vtt = generateWebVtt(timeline);
+  assert(vtt.startsWith("WEBVTT\n\n"));
+  const cueMatches = [...vtt.matchAll(/(\d{2}:\d{2}:\d{2}\.\d{3}) --> (\d{2}:\d{2}:\d{2}\.\d{3})/g)];
+  assert(cueMatches.length >= timeline.beats.length, "Expected at least one VTT cue per beat");
+  const parseVttSec = (ts) => {
+    const [h, m, s] = ts.split(":");
+    return Number(h) * 3600 + Number(m) * 60 + Number(s);
+  };
+  let lastEnd = 0;
+  for (const m of cueMatches) {
+    const start = parseVttSec(m[1]);
+    const end = parseVttSec(m[2]);
+    assert(start >= lastEnd - 0.002, `VTT cues must be monotonic: ${m[1]} < ${lastEnd}`);
+    assert(end > start, `VTT cue end must exceed start: ${m[0]}`);
+    lastEnd = end;
+  }
+
+  // Offline interactive heartbeat HTML contains 0 external URLs
+  const html = renderHeartbeatHtml(timeline);
+  assert(!/https?:\/\//i.test(html), "Heartbeat HTML must contain 0 external URLs");
+  assert(html.includes("nleTimeline") && html.includes("heartbeatSvg") && html.includes("cutTable"));
+
+  const selfRes = runCinemaCutSelfTest();
+  assert.equal(selfRes.passed, true);
+});
+
+test("render-canvas.mjs accepts --cinema-plan / --timeline without breaking existing flags and advertises it in --help", () => {
+  const withPlan = parseRenderCanvasArgs([
+    "film.html",
+    "--cinema-plan",
+    "build/timeline.json",
+    "--capture",
+    "fast",
+    "--sheets-only",
+    "--sheet",
+    "build/sheet.jpg",
+    "--aspect",
+    "9:16",
+  ]);
+  assert.equal(withPlan.cinemaPlan, "build/timeline.json");
+  assert.equal(withPlan.capture, "fast");
+  assert.equal(withPlan.sheetsOnly, true);
+  assert.equal(withPlan.aspect, "9:16");
+  assert.equal(withPlan.width, 1080);
+  assert.equal(withPlan.height, 1920);
+
+  const withAlias = parseRenderCanvasArgs(["film.html", "--timeline", "build/tl.json"]);
+  assert.equal(withAlias.cinemaPlan, "build/tl.json");
+
+  // resolveCinemaTimeline handles both raw plans and pre-compiled cinema timelines
+  const rawPlan = buildCinemaCutSelfTestPlan();
+  const fromRaw = resolveCinemaTimeline(rawPlan, { fps: 30, width: 1920, height: 1080 });
+  assert.equal(fromRaw.schemaVersion, "storysmith-cinema-timeline/v1");
+  const fromCompiled = resolveCinemaTimeline(fromRaw);
+  assert.strictEqual(fromCompiled, fromRaw);
+
+  const helpOut = execFileSync("node", ["production/kit/render-canvas.mjs", "--help"], {
+    encoding: "utf8",
+  });
+  assert(helpOut.includes("--cinema-plan"));
+  assert(helpOut.includes("--timeline"));
+  assert(helpOut.includes("window.__CINEMA_TIMELINE__"));
 });
 
 

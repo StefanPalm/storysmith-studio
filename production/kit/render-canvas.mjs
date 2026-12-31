@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { compileCinemaTimeline } from "./cinema-cut.mjs";
 
 export const ASPECT_SIZES = {
   "16:9": { width: 1920, height: 1080 },
@@ -26,6 +27,8 @@ Options:
   --aspect <16:9|9:16|1:1>  Preset aspect ratio (sets default --size and ?aspect= param)
   --size <WxH>              Viewport and output size (default: 1920x1080; overrides --aspect)
   --audio <file>            Optional audio file (WAV/M4A/MP3) muxed as stereo AAC
+  --cinema-plan <file.json> Optional cinema timeline or beat plan JSON injected as
+                            window.__CINEMA_TIMELINE__ (alias: --timeline <file>)
   --sheet <file.jpg|png>    Write a Canvas-composited blind-critic contact sheet
   --sheets-only             Generate contact sheet / --frames-dir only (skip MP4 encode)
   --sheet-cols <n>          Columns in the contact sheet grid (default: 4)
@@ -62,6 +65,7 @@ export function parseArgs(argv) {
     html: null,
     out: null,
     audio: null,
+    cinemaPlan: null,
     sheet: null,
     sheetsOnly: false,
     framesDir: null,
@@ -96,6 +100,8 @@ export function parseArgs(argv) {
       opts.out = nextValue(a, i++);
     } else if (a === "--audio") {
       opts.audio = nextValue(a, i++);
+    } else if (a === "--cinema-plan" || a === "--timeline") {
+      opts.cinemaPlan = nextValue(a, i++);
     } else if (a === "--sheet") {
       opts.sheet = nextValue(a, i++);
     } else if (a === "--sheets-only") {
@@ -445,7 +451,38 @@ export function renderContactSheetHtml({
 </html>`;
 }
 
-function startStaticServer(htmlPath, onFrame) {
+export function resolveCinemaTimeline(
+  data,
+  { fps = 30, width = 1920, height = 1080 } = {},
+) {
+  if (!data || typeof data !== "object" || !Array.isArray(data.beats)) {
+    throw Error("Cinema plan JSON must be an object containing a beats[] array");
+  }
+  const alreadyCompiled =
+    typeof data.schemaVersion === "string" &&
+    data.schemaVersion.includes("cinema-timeline") &&
+    data.beats.every(
+      (b) => b.visualStart !== undefined && b.visualEnd !== undefined,
+    );
+  if (alreadyCompiled) {
+    return data;
+  }
+  return compileCinemaTimeline(data, null, { fps, width, height });
+}
+
+export function loadCinemaTimeline(
+  planPath,
+  { fps = 30, width = 1920, height = 1080 } = {},
+) {
+  const resolved = path.resolve(planPath);
+  if (!fs.existsSync(resolved)) {
+    throw Error(`Cinema plan not found: ${planPath}`);
+  }
+  const raw = JSON.parse(fs.readFileSync(resolved, "utf8"));
+  return resolveCinemaTimeline(raw, { fps, width, height });
+}
+
+function startStaticServer(htmlPath, onFrame, cinemaTimeline = null) {
   const here = path.dirname(path.resolve(htmlPath));
   const shared = {
     "/node_modules/": path.join(REPO_ROOT, "node_modules"),
@@ -456,6 +493,16 @@ function startStaticServer(htmlPath, onFrame) {
     const asked = decodeURIComponent(
       new URL(req.url, "http://127.0.0.1").pathname,
     );
+    if (req.method === "GET" && asked === "/__cinema-timeline.json") {
+      if (!cinemaTimeline) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      res.end(JSON.stringify(cinemaTimeline));
+      return;
+    }
     if (req.method === "POST" && asked === "/__frame") {
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
@@ -564,6 +611,13 @@ export async function renderCanvas(rawOptions) {
   if (encodeMp4 && opts.audio && !fs.existsSync(path.resolve(opts.audio))) {
     throw Error(`Audio file not found: ${opts.audio}`);
   }
+  const cinemaTimeline = opts.cinemaPlan
+    ? loadCinemaTimeline(opts.cinemaPlan, {
+        fps: opts.fps,
+        width: opts.width,
+        height: opts.height,
+      })
+    : null;
 
   let chromium;
   try {
@@ -575,8 +629,10 @@ export async function renderCanvas(rawOptions) {
   }
 
   let frameSink = async () => {};
-  const { server, origin } = await startStaticServer(htmlPath, (buf) =>
-    frameSink(buf),
+  const { server, origin } = await startStaticServer(
+    htmlPath,
+    (buf) => frameSink(buf),
+    cinemaTimeline,
   );
   const launchArgs = ["--enable-gpu", "--ignore-gpu-blocklist"];
   if (process.platform === "darwin") launchArgs.push("--use-angle=metal");
@@ -603,6 +659,24 @@ export async function renderCanvas(rawOptions) {
     );
 
     const page = await context.newPage();
+    if (cinemaTimeline) {
+      await page.addInitScript((tl) => {
+        window.__CINEMA_TIMELINE__ = tl;
+        window.__CINEMA_CUTS__ = (tl.beats || []).map((b) => ({
+          id: b.id,
+          shotScale: b.shotScale,
+          audioStart: b.audioStart,
+          audioEnd: b.audioEnd,
+          visualStart: b.visualStart,
+          visualEnd: b.visualEnd,
+          avOffsetSec: b.avOffsetSec,
+          cutType: b.cutType,
+          transition: b.transition,
+          transitionDurationSec: b.transitionDurationSec,
+          anchor: b.anchor || null,
+        }));
+      }, cinemaTimeline);
+    }
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.stack || e.message));
     page.on("response", (r) => {
@@ -669,7 +743,8 @@ export async function renderCanvas(rawOptions) {
       throw Error(`Page error while loading film:\n${errors.join("\n")}`);
     }
 
-    const duration = opts.duration ?? probe.dur;
+    const duration =
+      opts.duration ?? probe.dur ?? cinemaTimeline?.durationSec ?? null;
     if (!Number.isFinite(duration) || duration <= 0) {
       throw Error(
         "Duration not found; pass --duration <seconds> or set window.FILM_DURATION",
