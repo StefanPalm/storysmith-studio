@@ -40,6 +40,18 @@ Inspect every frame at full size, then read `story.json` (`spoken` and `visual`)
    - Do consecutive frames vary their spatial composition for narrative reason instead of repeating one template?
    - Does the final frame visually answer or resolve the opening frame?
 
+## 2.5 Cognitive Load & Room-Physics Gate (Optional Local Pre-Pass)
+
+Before or alongside your visual review, frames can be checked locally with zero cloud uploads via:
+
+```sh
+npm run rehearsal:physics -- --manifest build/NAME/physics-manifest.json
+```
+
+`rehearsal/eye-physics.py` runs four local vision-science and optics gates per beat: first-800ms visual saliency & `focal_dominance_margin` (catches equal-box ties and secondary-card hijacks), dual-channel split-attention **Cognitive Load Index (CLI)**, 15m bright-room projector glare & Optical MTF legibility, and Viénot/Brettel Deuteranopia/Protanopia CVD series separation (ΔE).
+
+**Progressive disclosure:** Stay quiet when all gates pass (no extra visual clutter or heatmap noise). When one or more beats trip a gate, treat the reported failures as objective measured evidence in your **Faults** list—surface only the failing beat(s) and their targeted cognitive-load, contrast, or CVD repairs. Pass `--atlas build/NAME/atlas.html` only when you want opt-in interactive inspection (`Original | Saliency + Fixations | 15m Projector Glare | Deuteranopia CVD`).
+
 ## 3. Report format
 
 Output your review in this exact structure:

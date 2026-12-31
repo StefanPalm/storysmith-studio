@@ -15,6 +15,7 @@
     "forge:theme": "node production/kit/theme-forge.mjs",
     "render:canvas": "node production/kit/render-canvas.mjs",
     "rehearsal:xray": "uv run --with numpy,scipy python rehearsal/xray.py",
+    "rehearsal:physics": "uv run --with numpy,scipy,pillow python rehearsal/eye-physics.py",
     "studio": "node preview/studio.mjs",
     "test:studio": "node preview/studio-test.mjs",
     "preview": "node preview/build.mjs",

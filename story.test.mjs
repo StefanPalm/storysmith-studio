@@ -2474,6 +2474,52 @@ test("foley.py exposes two-pass linear loudnorm CLI and helpers while remaining 
   assert(foleySrc.includes("DEFAULT_LINEAR_LOUDNORM_LUFS = -16.0"));
 });
 
+test("rehearsal/eye-physics.py exists, exposes physics CLI flags, and passes --help and --self-test", (t) => {
+  assert(fs.existsSync("rehearsal/eye-physics.py"), "rehearsal/eye-physics.py must exist");
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(
+    pkg.scripts["rehearsal:physics"],
+    "uv run --with numpy,scipy,pillow python rehearsal/eye-physics.py",
+  );
+
+  const src = read("rehearsal/eye-physics.py");
+  assert(src.includes("focal_dominance_margin"));
+  assert(src.includes("cognitive_load_index"));
+  assert(src.includes("simulate_projector_15m"));
+  assert(src.includes("simulate_cvd"));
+  assert(src.includes("--atlas"));
+  assert(src.includes("--self-test"));
+
+  let hasUv = false;
+  try {
+    execFileSync("uv", ["--version"], { stdio: "ignore" });
+    hasUv = true;
+  } catch {
+    hasUv = false;
+  }
+  if (!hasUv) {
+    t.skip("uv is not installed on PATH");
+    return;
+  }
+
+  const helpOut = execFileSync(
+    "uv",
+    ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/eye-physics.py", "--help"],
+    { encoding: "utf8" },
+  );
+  assert(helpOut.includes("--atlas"));
+  assert(helpOut.includes("--json"));
+  assert(helpOut.includes("--self-test"));
+
+  const selfTestOut = execFileSync(
+    "uv",
+    ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/eye-physics.py", "--self-test"],
+    { encoding: "utf8" },
+  );
+  assert(selfTestOut.includes("PASSED"));
+});
+
+
 
 
 
