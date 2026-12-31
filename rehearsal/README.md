@@ -20,3 +20,21 @@ npm run rehearsal:xray -- --story projects/NAME/story.json --take1 build/NAME/ta
 ```
 
 `rehearsal/xray.py` decodes audio locally via `ffmpeg`, aligns beats even without transcript timestamps, measures pause-landing precision, speaking cadence, vocal energy range (dB), and voiced F0 pitch contrast (semitones), and generates an offline HTML report with one concrete, non-graded coaching prompt per take. Pass `--json [path]` to emit machine-readable metrics.
+
+## Cognitive Load & Room-Physics Gate
+
+To audit rendered presentation or film frames locally against first-800ms visual attention, dual-channel spoken-vs-written cognitive load, 15m bright-room projector glare, and Deuteranopia/Protanopia color-vision deficiency (CVD) with zero cloud uploads, run:
+
+```sh
+npm run rehearsal:physics -- --manifest build/NAME/physics-manifest.json
+```
+
+Or inspect a single frame:
+
+```sh
+npm run rehearsal:physics -- --frame build/NAME/frame-01.png --atlas build/NAME/atlas.html
+```
+
+- **Progressive disclosure by default:** Quiet one-line pass summary when all beats clear the physics gates. When a beat trips a gate (`focalHitRank` / `focal_dominance_margin` hijack or tie, Cognitive Load Index > 60, 15m projected WCAG < 2.2:1 or font < 22px, or chart series CVD ΔE < 18), only the failing beats and targeted repairs are printed.
+- **Machine output & opt-in visual atlas:** Pass `--json build/NAME/physics.json` for structured metrics, `--atlas build/NAME/atlas.html` for a self-contained offline interactive HTML inspector (`Original | Saliency + Fixations | 15m Projector Glare | Deuteranopia CVD`), or `--self-test` to run the built-in deterministic physics verification suite.
+
