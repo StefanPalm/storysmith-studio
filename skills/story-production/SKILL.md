@@ -22,6 +22,15 @@ For an animated film, read production/kit/README.md and start from the kit, neve
 
 In Short Film Mode, keep one continuous visual world with zero slide chrome and choreograph 12–20 visual morphs per minute against exact voice timestamps (`timing.json`), leaving deliberate silent breaths before the central reveal and at the close so picture and sound carry weight.
 
+### Data-driven stories (`story-charts.js` & `--data` guard)
+
+When the story turns on structured telemetry, financial series, or comparative metrics, build from `production/kit/story-charts.js` (served at `/kit/story-charts.js`) paired with `production/kit/look-kit.js` (`obsidian`, `editorial`, `swiss`, `studio`) rather than static dashboard slides:
+
+- Choose the choreography primitive that matches the rhetorical turn: `morphBars` (average-vs-tail rank reorder), `slopeShift` (before→after divergence with dual-band scale break), `zoomOutlier` (distribution-to-single-case anatomy), `annotatedTimeline` (timing-synced milestone curve), or `counterfactualSplit` (actual vs. unpatched projection band).
+- Keep one canonical `data.json` feeding both visual primitives and spoken narration, and gate every draft before voice synthesis or rendering with:
+  `node skills/story-architecture/scripts/check.mjs projects/NAME/story.json --data projects/NAME/data.json --mode short-film --coherence --strict`
+  This recomputes derived rollups and verifies every spoken numeric claim against `data.json` with strict unit compatibility and rounding tolerances.
+
 Work in this order: words and voice timing, a rough version of every shot, staging, acting, light, sound, critics, final render. Look at the whole film at every step. Do not polish a shot whose staging is still wrong.
 
 - Let the audience decide before showing the reveal.

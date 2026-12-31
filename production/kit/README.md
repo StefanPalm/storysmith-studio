@@ -13,7 +13,8 @@ You need Node 20 or later, `npm install`, `npx playwright install chromium`, ffm
 | `board.js`             | `board(shots, { people })`: one finished still per cut in 3D. See [the 3D film look](look-3d.md)                                                                                                                                                              |
 | `draw.mjs`             | The same for any other look: a web page draws each cut. See [the storyboard](storyboard.md)                                                                                                                                                                   |
 | `look-kit-spec.md`     | The 6-law anti-cliché contract, Audience-to-Look routing table (`obsidian`, `editorial`, `swiss`, `studio`) and legibility standards for non-character business, tech and strategy talks                                                                       |
-| `look-kit.js`          | Offline ES module served at `/kit/look-kit.js` by `draw.mjs` (`LOOKS`, `applyLook`, `stageShell`, `grainSVG`, `gridSVG`, `drawCanvasAtmosphere`)                                                                                                              |
+| `look-kit.js`          | Offline ES module served at `/kit/look-kit.js` by `draw.mjs` and `render-canvas.mjs` (`LOOKS`, `applyLook`, `stageShell`, `grainSVG`, `gridSVG`, `drawCanvasAtmosphere`)                                                                                  |
+| `story-charts.js`      | Zero-dependency offline Canvas2D Cinematic Data Choreography engine served at `/kit/story-charts.js` (`morphBars`, `slopeShift`, `zoomOutlier`, `annotatedTimeline`, `counterfactualSplit`), consuming `look-kit.js` tokens across all 4 looks with ≥24px/≥28px legibility floors and Semantic Color Lock |
 | `limbs.js`, `hands.js` | Real elbows, knees and fingers. `people.js` brings them along. `inHand` places a thing in a hand                                                                                                                                                              |
 | `acting.js`            | `base` pose, `attend` (eyes first, the head follows in a small dip, a blink hides the turn), `walk`, `reach` (a hand at a point in the world), `plant` (feet that stay put), `hop`, `place`                                                                   |
 | `stage.js`             | `film({ frames, shots, act, light, grade })`. Every frame averages many samples over the lens, the shutter and the lights, so focus, motion and shadows are soft. Hair and cloth settle afresh at each cut (`lagFrom`). `haze` makes light visible in the air |
@@ -110,4 +111,17 @@ npm run render:canvas -- projects/NAME/film.html \
 ```
 
 `render-canvas.mjs` pipes frames to `ffmpeg` with `-vf format=yuv420p -color_range tv -crf 20` (avoiding `yuvj420p` bloat and ensuring QuickTime/browser compatibility) and composites the 12-frame contact sheet with crisp timestamp badges directly in HTML Canvas so it never depends on `ffmpeg` having `libfreetype`/`drawtext`. Run at least one blind-critic pass on `--sheet` and one repair round before final delivery.
+
+## Cinematic Data Choreography (`story-charts.js`)
+
+For data-driven stories and metrics narratives, import `/kit/look-kit.js` and `/kit/story-charts.js` in `film.html` instead of drawing ad-hoc dashboard charts:
+
+- **Five deterministic primitives** keyed to normalized progress `progress ∈ [0, 1]` (synced to `timing.json` sentence cues):
+  - `morphBars(ctx, look, data, { progress })` — ranked horizontal bar transition and reorder with spotlighted outlier.
+  - `slopeShift(ctx, look, data, { progress })` — before→after dual-band slopegraph with an explicit scale break so healthy peer trends remain legible alongside extreme outliers.
+  - `zoomOutlier(ctx, look, data, { progress })` — full scatter cloud smoothly zooming into one explanatory trace with proportional breakdown and stalled-worker queue.
+  - `annotatedTimeline(ctx, look, data, { progress, milestoneMarks })` — continuous milestone curve with timing-synced callout pulses and vertical leader stems.
+  - `counterfactualSplit(ctx, look, data, { progress })` — historical trajectory splitting into an unpatched projection band vs. verified actual line.
+- **Built-in editorial guardrails:** consumes all four Look Kit families (`obsidian`, `editorial`, `swiss`, `studio`), enforces the `1/3`-scale legibility floor (`>= 24px` mono metadata, `>= 28px` data labels, `>= 68px` display), locks semantic colors across every frame, and eliminates boxed legends, interior gridlines, and rainbow palettes.
+- **Single-source numeric binding:** bind both `story.json` and `film.html` to one canonical `data.json`, and run `node skills/story-architecture/scripts/check.mjs projects/NAME/story.json --data projects/NAME/data.json --mode short-film --coherence --strict` before voice synthesis or rendering so spoken numbers, rounding tolerances, units, and derived dataset rollups cannot drift.
 
