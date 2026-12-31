@@ -15,6 +15,7 @@ You need Node 20 or later, `npm install`, `npx playwright install chromium`, ffm
 | `look-kit-spec.md`     | The 6-law anti-cliché contract, Audience-to-Look routing table (`obsidian`, `editorial`, `swiss`, `studio`) and legibility standards for non-character business, tech and strategy talks                                                                       |
 | `look-kit.js`          | Offline ES module served at `/kit/look-kit.js` by `draw.mjs` and `render-canvas.mjs` (`LOOKS`, `applyLook`, `stageShell`, `grainSVG`, `gridSVG`, `drawCanvasAtmosphere`)                                                                                  |
 | `story-charts.js`      | Zero-dependency offline Canvas2D Cinematic Data Choreography engine served at `/kit/story-charts.js` (`morphBars`, `slopeShift`, `zoomOutlier`, `annotatedTimeline`, `counterfactualSplit`), consuming `look-kit.js` tokens across all 4 looks with ≥24px/≥28px legibility floors and Semantic Color Lock |
+| `stage-3d.js`          | Offline Hybrid 3D Motion Stage served at `/kit/stage-3d.js` (`STAGE_LOOKS`, `resolveStageLook`, `dolly`, `orbit`, `craneUp`, `rackFocusCut`, `evaluateCameraRail`, `projectToCanvas2D`, `createHybridStage`) unifying Look-Kit-synced Three.js worlds with offscreen `preserveDrawingBuffer: true` WebGL → Canvas2D HUD compositing |
 | `limbs.js`, `hands.js` | Real elbows, knees and fingers. `people.js` brings them along. `inHand` places a thing in a hand                                                                                                                                                              |
 | `acting.js`            | `base` pose, `attend` (eyes first, the head follows in a small dip, a blink hides the turn), `walk`, `reach` (a hand at a point in the world), `plant` (feet that stay put), `hop`, `place`                                                                   |
 | `stage.js`             | `film({ frames, shots, act, light, grade })`. Every frame averages many samples over the lens, the shutter and the lights, so focus, motion and shadows are soft. Hair and cloth settle afresh at each cut (`lagFrom`). `haze` makes light visible in the air |
@@ -124,4 +125,13 @@ For data-driven stories and metrics narratives, import `/kit/look-kit.js` and `/
   - `counterfactualSplit(ctx, look, data, { progress })` — historical trajectory splitting into an unpatched projection band vs. verified actual line.
 - **Built-in editorial guardrails:** consumes all four Look Kit families (`obsidian`, `editorial`, `swiss`, `studio`), enforces the `1/3`-scale legibility floor (`>= 24px` mono metadata, `>= 28px` data labels, `>= 68px` display), locks semantic colors across every frame, and eliminates boxed legends, interior gridlines, and rainbow palettes.
 - **Single-source numeric binding:** bind both `story.json` and `film.html` to one canonical `data.json`, and run `node skills/story-architecture/scripts/check.mjs projects/NAME/story.json --data projects/NAME/data.json --mode short-film --coherence --strict` before voice synthesis or rendering so spoken numbers, rounding tolerances, units, and derived dataset rollups cannot drift.
+
+## Hybrid 3D Motion Stage (`stage-3d.js`)
+
+For architectural cutaways, spatial systems, and camera-choreographed short films that pair 3D depth with crisp 2D motion typography, import `/kit/stage-3d.js` (see [the 3D film look](look-3d.md#hybrid-3d-motion-stage-stage-3djs)):
+
+- **Look-Kit-synced 3D worlds:** supports both primary aesthetic poles (`obsidian` dark glass & amber rim light; `studio` sunlit ceramic/vellum maquette with soft shadows) plus `editorial`, `swiss`, and custom `look-kit.js` palettes via `resolveStageLook`.
+- **Deterministic camera rail & 3D-to-2D projection:** drive every camera move purely from time `t` with `dolly`, `orbit`, `craneUp`, `rackFocusCut`, and `evaluateCameraRail`, and anchor sharp Canvas2D callouts onto 3D geometry with `projectToCanvas2D` and `clampCanvasAnchor`.
+- **Offscreen WebGL → Canvas2D HUD compositing:** `createHybridStage` configures `THREE.WebGLRenderer` with `preserveDrawingBuffer: true` on an offscreen canvas and blits synchronously onto `window.RENDER_CANVAS` before drawing 2D typography—working seamlessly with `npm run render:canvas -- --sheets-only` (verify cutaways and callouts first) and `--capture fast` for final encoding.
+
 

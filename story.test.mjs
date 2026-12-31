@@ -1451,3 +1451,277 @@ test("check.mjs --data binds claims & rollups, supports --help and combined flag
   }
 });
 
+test("stage-3d.js imports cleanly in plain Node with zero DOM, syncs Look-Kit themes, and enforces preserveDrawingBuffer", async () => {
+  const stageSrc = read("production/kit/stage-3d.js");
+  const lookSrc = read("production/kit/look-kit.js");
+  assert(
+    !/https?:\/\//i.test(stageSrc),
+    "stage-3d.js must be 100% offline with zero remote URLs",
+  );
+  assert.equal(typeof globalThis.document, "undefined");
+
+  const stage3d = await import(
+    `data:text/javascript;base64,${Buffer.from(stageSrc, "utf8").toString("base64")}`
+  );
+  const lookKit = await import(
+    `data:text/javascript;base64,${Buffer.from(lookSrc, "utf8").toString("base64")}`
+  );
+
+  // WebGL contract defaults
+  assert.equal(stage3d.STAGE_WEBGL_DEFAULTS.preserveDrawingBuffer, true);
+  assert.equal(stage3d.STAGE_WEBGL_DEFAULTS.shadowMapSize, 2048);
+
+  // Both primary aesthetic poles + editorial/swiss presets
+  const obsidian = stage3d.getStageLook("obsidian");
+  const studio = stage3d.getStageLook("studio");
+  assert.equal(obsidian.mode, "dark");
+  assert.equal(obsidian.accent, "#F59E0B");
+  assert(obsidian.keyIntensity > 0 && obsidian.rimIntensity > 0);
+  assert.equal(studio.mode, "light");
+  assert.equal(studio.bgHex, "#F3EDE2");
+  assert(studio.towerRoughness > obsidian.towerRoughness);
+  assert.equal(stage3d.getStageLook("editorial").accent, lookKit.LOOKS.editorial.accent);
+  assert.equal(stage3d.getStageLook("swiss").pillRadius, 0);
+  assert.throws(() => stage3d.getStageLook("unknown"), /Unknown 3D look/);
+
+  // Look-Kit token resolution & custom extensibility
+  const resolvedEditorial = stage3d.resolveStageLook(lookKit.LOOKS.editorial);
+  assert.equal(resolvedEditorial.bgHex, lookKit.LOOKS.editorial.bg);
+  assert.equal(resolvedEditorial.fogHex, lookKit.LOOKS.editorial.bg);
+  assert.equal(resolvedEditorial.accent, lookKit.LOOKS.editorial.accent);
+  assert.equal(resolvedEditorial.ink, lookKit.LOOKS.editorial.ink);
+  assert.equal(resolvedEditorial.pillRadius, 2);
+
+  const resolvedSwiss = stage3d.resolveStageLook(lookKit.LOOKS.swiss, { exposure: 1.12 });
+  assert.equal(resolvedSwiss.accent, "#FF3B00");
+  assert.equal(resolvedSwiss.pillRadius, 0);
+  assert.equal(resolvedSwiss.exposure, 1.12);
+
+  const customDark = stage3d.resolveStageLook({
+    id: "custom-night",
+    mode: "dark",
+    bg: "#05070D",
+    ink: "#FFFFFF",
+    accent: "#22D3EE",
+  });
+  assert.equal(customDark.mode, "dark");
+  assert.equal(customDark.bgHex, "#05070D");
+  assert.equal(customDark.towerMetalness, obsidian.towerMetalness);
+
+  // Offscreen WebGL -> Canvas2D compositing helper & software backend detector
+  const callOrder = [];
+  const mockRenderer = {
+    render() {
+      callOrder.push("webgl.render");
+    },
+    getContext() {
+      return {
+        RENDERER: 1,
+        VENDOR: 2,
+        getExtension() {
+          return { UNMASKED_RENDERER_WEBGL: 10, UNMASKED_VENDOR_WEBGL: 11 };
+        },
+        getParameter(k) {
+          return k === 10 ? "Google SwiftShader" : "Google";
+        },
+      };
+    },
+  };
+  assert.equal(stage3d.detectWebGLBackend(mockRenderer).isSoftware, true);
+
+  const mockCanvas = makeMockCanvas2D();
+  mockCanvas.ctx.drawImage = () => callOrder.push("ctx2d.drawImage");
+  stage3d.compositeWebGLToCanvas2D({
+    renderer: mockRenderer,
+    scene: {},
+    camera: {},
+    glCanvas: {},
+    ctx2d: mockCanvas.ctx,
+    width: 1920,
+    height: 1080,
+    look: obsidian,
+    vignette: 0.25,
+    grain: false,
+  });
+  assert.deepEqual(callOrder, ["webgl.render", "ctx2d.drawImage"]);
+});
+
+test("stage-3d.js camera rail helpers (dolly, orbit, craneUp, rackFocusCut) evaluate deterministically", async () => {
+  const stageSrc = read("production/kit/stage-3d.js");
+  const {
+    dolly,
+    orbit,
+    craneUp,
+    rackFocusCut,
+    CameraMoves,
+    evaluateCameraRail,
+    ease,
+  } = await import(
+    `data:text/javascript;base64,${Buffer.from(stageSrc, "utf8").toString("base64")}`
+  );
+
+  assert.equal(CameraMoves.dolly, dolly);
+  assert.equal(CameraMoves.orbit, orbit);
+  assert.equal(CameraMoves.craneUp, craneUp);
+  assert.equal(CameraMoves.rackFocusCut, rackFocusCut);
+
+  // dolly endpoints + midpoint
+  const dMove = dolly({
+    fromPos: [0, 3, 18],
+    toPos: [0, 3, 12],
+    fromTarget: [0, 1, 0],
+    toTarget: [2, 1, 0],
+    fov: 38,
+    toFov: 32,
+  });
+  assert.deepEqual(dMove(0), { pos: [0, 3, 18], target: [0, 1, 0], fov: 38 });
+  assert.deepEqual(dMove(1), { pos: [0, 3, 12], target: [2, 1, 0], fov: 32 });
+  assert.equal(dMove(0.5).pos[2], 15);
+  assert.equal(dMove(0.5).fov, 35);
+
+  // orbit sweeps radius and azimuth around center
+  const oMove = orbit({
+    center: [1, 2, -1],
+    radius: 10,
+    azimuthStart: 0,
+    azimuthEnd: Math.PI / 2,
+    elevStart: 4,
+    elevEnd: 6,
+    easeFn: ease.linear,
+  });
+  const oStart = oMove(0);
+  const oEnd = oMove(1);
+  assert(Math.abs(oStart.pos[0] - 1) < 1e-9);
+  assert(Math.abs(oStart.pos[2] - 9) < 1e-9);
+  assert(Math.abs(oEnd.pos[0] - 11) < 1e-9);
+  assert(Math.abs(oEnd.pos[2] - -1) < 1e-9);
+  assert.equal(oEnd.pos[1], 6);
+
+  // craneUp adds arcLift at midpoint while landing cleanly at endpoints
+  const cMove = craneUp({
+    fromPos: [0, 2, 16],
+    toPos: [0, 6, 16],
+    fromTarget: [0, 2, 0],
+    toTarget: [0, -1, 0],
+    arcLift: 2.0,
+    easeFn: ease.linear,
+  });
+  assert.deepEqual(cMove(0).pos, [0, 2, 16]);
+  assert.deepEqual(cMove(1).pos, [0, 6, 16]);
+  assert(Math.abs(cMove(0.5).pos[1] - 6.0) < 1e-9, "midpoint should include full arcLift (+2.0 above linear 4.0)");
+
+  // rackFocusCut snaps fast with outExpo and settles at target
+  const rMove = rackFocusCut({
+    cutPos: [0, 4, 14],
+    settlePos: [0, 4, 16],
+    cutTarget: [0, 0, 0],
+    settleTarget: [0, -1, 0],
+    fovKick: 30,
+    fovSettle: 36,
+  });
+  assert.equal(rMove(0).fov, 30);
+  assert.equal(rMove(1).fov, 36);
+  assert(rMove(0.35).fov > 35.4, "rackFocusCut should rapidly settle toward fovSettle");
+
+  // Segment rail evaluation + non-monotonic scrubbing determinism
+  const segments = [
+    { start: 0, end: 10, move: dMove },
+    { start: 10, end: 20, move: cMove },
+    { start: 20, end: 28, move: rMove },
+  ];
+  const at5a = evaluateCameraRail(segments, 5);
+  const at15 = evaluateCameraRail(segments, 15);
+  const at5b = evaluateCameraRail(segments, 5);
+  assert.deepEqual(at5a, at5b, "non-monotonic scrubbing must be bit-identical");
+  assert.deepEqual(evaluateCameraRail(segments, -3), dMove(0));
+  assert.deepEqual(evaluateCameraRail(segments, 99), rMove(1));
+  assert(Math.abs(at15.pos[1] - 6.0) < 1e-9);
+
+  // Declarative keyframe rail evaluation
+  const keyframes = [
+    { t: 0, pos: [0, 2, 20], target: [0, 1, 0], fov: 36 },
+    { t: 4, pos: [4, 6, 16], target: [0, 0, 0], fov: 32, easeFn: ease.linear },
+    { t: 8, pos: [8, 6, 12], target: [0, -2, 0], fov: 34, easeFn: ease.linear },
+  ];
+  assert.deepEqual(evaluateCameraRail(keyframes, -1).pos, [0, 2, 20]);
+  assert.deepEqual(evaluateCameraRail(keyframes, 2).pos, [2, 4, 18]);
+  assert.equal(evaluateCameraRail(keyframes, 2).fov, 34);
+  assert.deepEqual(evaluateCameraRail(keyframes, 12).pos, [8, 6, 12]);
+  assert.throws(() => evaluateCameraRail([], 0), /at least one/);
+});
+
+test("stage-3d.js projectToCanvas2D and clampCanvasAnchor accurately project 3D anchors and prevent HUD clipping", async () => {
+  const stageSrc = read("production/kit/stage-3d.js");
+  const { projectToCanvas2D, clampCanvasAnchor } = await import(
+    `data:text/javascript;base64,${Buffer.from(stageSrc, "utf8").toString("base64")}`
+  );
+
+  const cam = { pos: [0, 0, 10], target: [0, 0, 0], fov: 36, near: 0.1, far: 140 };
+
+  // Center target lands dead-center on 1920x1080
+  const center = projectToCanvas2D([0, 0, 0], cam, { width: 1920, height: 1080 });
+  assert.equal(center.visible, true);
+  assert.equal(center.inBounds, true);
+  assert(Math.abs(center.x - 960) < 1e-6);
+  assert(Math.abs(center.y - 540) < 1e-6);
+  assert(Math.abs(center.depth - 10) < 1e-6);
+
+  // Right (+x) increases screen x; up (+y) decreases screen y (Canvas Y-down)
+  const rightUp = projectToCanvas2D([2, 1.5, 0], cam, { width: 1920, height: 1080 });
+  assert.equal(rightUp.visible, true);
+  assert(rightUp.x > 960);
+  assert(rightUp.y < 540);
+
+  // Point behind camera or beyond far plane is not visible
+  const behind = projectToCanvas2D([0, 0, 14], cam, { width: 1920, height: 1080 });
+  assert.equal(behind.visible, false);
+  assert.equal(behind.inBounds, false);
+  const tooFar = projectToCanvas2D([0, 0, -200], cam, { width: 1920, height: 1080 });
+  assert.equal(tooFar.visible, false);
+
+  // Anchor clamping keeps labels below top scrim (minY) and inside viewport edges
+  const clampedTopLeft = clampCanvasAnchor({
+    x: 10,
+    y: 40,
+    boxWidth: 260,
+    boxHeight: 54,
+    width: 1920,
+    height: 1080,
+    marginX: 68,
+    marginY: 38,
+    minY: 232,
+  });
+  assert.equal(clampedTopLeft.clamped, true);
+  assert.equal(clampedTopLeft.x, 68 + 130);
+  assert.equal(clampedTopLeft.y, 232 + 27);
+  assert.equal(clampedTopLeft.left, 68);
+  assert.equal(clampedTopLeft.top, 232);
+
+  // Integrated clamp option on projectToCanvas2D
+  const farRight = projectToCanvas2D([30, 12, 0], cam, {
+    width: 1920,
+    height: 1080,
+    clamp: { boxWidth: 200, boxHeight: 54, marginX: 68, minY: 232 },
+  });
+  assert.equal(farRight.visible, true);
+  assert.equal(farRight.inBounds, false);
+  assert.equal(farRight.clamped, true);
+  assert.equal(farRight.x, 1920 - 68 - 100);
+  assert.equal(farRight.y, 232 + 27);
+
+  // Live THREE.Camera-style matrix path (identity view + identity projection -> NDC center)
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const matProj = projectToCanvas2D(
+    { x: 0.5, y: -0.5, z: 0 },
+    {
+      matrixWorldInverse: { elements: identity },
+      projectionMatrix: { elements: identity },
+    },
+    { width: 1920, height: 1080 },
+  );
+  assert.equal(matProj.visible, true);
+  assert.equal(matProj.x, 1440);
+  assert.equal(matProj.y, 810);
+});
+
+

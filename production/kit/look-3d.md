@@ -72,3 +72,48 @@ The first is a quick look. The second makes the story sheet. The third is every 
 1. All pictures with simple shapes. Look at the sheet and fix the staging of all of them first.
 2. The place, then light, then people and poses, then the small things.
 3. Look at every picture at full size. Look at hands, feet on the floor, things that touch.
+
+---
+
+## Hybrid 3D Motion Stage (`stage-3d.js`)
+
+For architectural reveals, spatial systems, section cutaways, and camera-driven technical or strategy short films, use `/kit/stage-3d.js` instead of building a custom Three.js harness or flattening a spatial argument into 2D slides.
+
+### Choosing the right visual surface
+
+| Surface | Best when | Kit entry point |
+|---|---|---|
+| **2D Canvas / Data Choreography** | Trends, distributions, timelines, rankings, or crisp typographic essays | `/kit/look-kit.js`, `/kit/story-charts.js` |
+| **Hybrid 3D Motion Stage** | A camera move, spatial cutaway, depth relationship, or physical system model carries the turn—paired with razor-sharp 2D headlines and projected callouts | `/kit/stage-3d.js` + `render-canvas.mjs --capture fast` |
+| **Raytraced 3D Character Sets** | Human scenes where posture, hands, faces, or a lived-in room tell the story | `board.js`, `people.js`, `stage.js` |
+
+### Aesthetic poles & deterministic camera rail
+
+`stage-3d.js` syncs 3D lighting, fog, and PBR materials with the Look Kit across two primary poles—`obsidian` (dark obsidian glass & amber rim light) and `studio` (sunlit warm architectural ceramic/paper with soft shadows)—plus `editorial` and `swiss` presets or any `look-kit.js` token object via `resolveStageLook(lookOrId, overrides)`.
+
+Keep every camera move and animation a pure function of time `t` (never `requestAnimationFrame` deltas) using `dolly`, `orbit`, `craneUp`, `rackFocusCut`, and `evaluateCameraRail(keyframes, t)`. Project 3D world anchors into safe screen-space HUD coordinates with `projectToCanvas2D` and `clampCanvasAnchor` so callouts never clip viewport edges or collide with top headlines.
+
+### The `preserveDrawingBuffer: true` + Canvas2D HUD contract
+
+1. **Always pass `preserveDrawingBuffer: true`** to `THREE.WebGLRenderer` (enforced by `STAGE_WEBGL_DEFAULTS` and `createHybridStage`). Without it, frames can clear to black after rAF before readback.
+2. **Render WebGL offscreen, composite onto visible Canvas2D:** keep the WebGL `<canvas>` detached from the DOM, expose a single visible 1920×1080 Canvas2D as `window.RENDER_CANVAS`, and synchronously blit `ctx2d.drawImage(glCanvas, 0, 0)` immediately after `renderer.render(scene, camera)` via `stage.composite3D()` (or `compositeWebGLToCanvas2D`). Draw headlines, corner datums, air-gap brackets, and projected callouts on the 2D canvas so typography stays razor-sharp and `render-canvas.mjs` (`--capture fast` or `--capture raw`) works without WebGL2 `getContext("2d")` conflicts.
+3. **Prefer hardware GPU (ANGLE Metal on macOS):** `stage.backend` reports the active GL renderer and sets `isSoftware: true` if Chrome falls back to SwiftShader (which is ~16× slower and not pixel-identical to Metal).
+
+### Pre-render `--sheets-only` cutaway verification rule
+
+Before encoding a full MP4, always generate and inspect a 12-frame contact sheet with `--sheets-only`:
+
+```sh
+npm run render:canvas -- projects/NAME/film.html \
+  --duration 60 --sheets-only --sheet build/NAME/critic-sheet.jpg
+```
+
+Audit the sheet (and any cutaway transition frames at full resolution) against [critic-graphic.md](critic-graphic.md) for foreground occlusion (e.g., a plaza slab hiding a subterranean cutaway), projected callout collisions, and 1/3-scale legibility. Once the cutaway and HUD pass review, render the final film with fast GPU-composited streaming:
+
+```sh
+npm run render:canvas -- projects/NAME/film.html \
+  --duration 60 --fps 30 --capture fast \
+  --audio build/NAME/mix.wav --out build/NAME/film.mp4 \
+  --sheet build/NAME/final-sheet.jpg
+```
+

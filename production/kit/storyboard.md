@@ -44,7 +44,7 @@ A story sheet is six pictures of the speaker's own story in one image, two rows 
 
 If you can start other agents, let one draw each look. Give it the look's description, the story, the cuts and this file.
 
-Keep each look in `projects/NAME/looks/LOOK/`. Draw it as a web page with SVG, canvas, CSS, shaders or three.js, which is imported as `three`. The people and hands of the 3D kit can be used in any look, from `/kit/people.js`. For non-character business, tech, or strategy talks, import the offline tokens, atmosphere, grain and grid helpers from `/kit/look-kit.js` (see [the Modern Look Kit](look-kit-spec.md)). The page lists the cuts and draws the one it is asked for:
+Keep each look in `projects/NAME/looks/LOOK/`. Draw it as a web page with SVG, canvas, CSS, shaders or three.js, which is imported as `three`. The people and hands of the 3D kit can be used in any look, from `/kit/people.js`. For non-character business, tech, or strategy talks, import the offline tokens, atmosphere, grain and grid helpers from `/kit/look-kit.js` (see [the Modern Look Kit](look-kit-spec.md)), `/kit/story-charts.js` for data choreography, or `/kit/stage-3d.js` for Hybrid 3D architectural stages and camera-projected 2D typography (see [the 3D film look](look-3d.md#hybrid-3d-motion-stage-stage-3djs)). The page lists the cuts and draws the one it is asked for:
 
 ```html
 <body style="margin: 0; background: #f3eee2">
