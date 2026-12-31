@@ -43,6 +43,13 @@ import {
   transmute,
 } from "./delivery/transmute.mjs";
 import {
+  forgeTheme,
+  auditTheme,
+  buildHostileStressSuite,
+  runStressTests,
+  parseArgs as parseThemeForgeArgs,
+} from "./production/kit/theme-forge.mjs";
+import {
   parseArgs as parseRedteamArgs,
   validateSimulation,
   checkSplitChannelDefense,
@@ -2278,6 +2285,195 @@ test("field/redteam-report.mjs validates schema, enforces Split-Channel Defense,
   assert(fullHtml.includes("Before / After") || fullHtml.includes("Before/After"));
   assert(fullHtml.includes("simulated hypotheses"));
 });
+
+test("theme-forge.mjs synthesizes APCA + WCAG + CVD-clean 5-modality tokens across light and dark custom brands", () => {
+  const cli = parseThemeForgeArgs([
+    "--name",
+    "FjordGrid",
+    "--primary",
+    "#0E5A6D",
+    "--accent",
+    "#E5A93C",
+    "--surface",
+    "light",
+    "--tone",
+    "technical",
+    "--density",
+    "airy",
+  ]);
+  assert.equal(cli.inline.name, "FjordGrid");
+  assert.equal(cli.inline.primaryHex, "#0E5A6D");
+  assert.equal(cli.inline.accentHex, "#E5A93C");
+  assert.equal(cli.inline.surface, "light");
+  assert.throws(() => parseThemeForgeArgs(["--bogus"]), /Unknown argument/);
+
+  const brands = [
+    {
+      name: "FjordGrid",
+      primaryHex: "#0E5A6D",
+      accentHex: "#E5A93C",
+      surface: "light",
+      tone: "technical",
+      density: "airy",
+    },
+    {
+      name: "AegisOps",
+      primaryHex: "#1C4ED8",
+      accentHex: "#F97316",
+      surface: "dark",
+      tone: "bold",
+      density: "structured",
+    },
+    {
+      name: "LumenCare",
+      primaryHex: "#1F6E5C",
+      accentHex: "#D4845E",
+      surface: "light",
+      tone: "warm",
+      density: "airy",
+    },
+  ];
+
+  for (const dna of brands) {
+    const forged = forgeTheme(dna);
+    assert.equal(forged.audit.allPassed, true, `${dna.name} should pass APCA + WCAG + CVD audit`);
+    assert.equal(forged.audit.failCount, 0, `${dna.name} must have 0 contrast failures`);
+    assert.equal(forged.audit.cvdAudit.pass, true, `${dna.name} must pass Deuteranopia chart separation`);
+
+    // Independent re-audit matches
+    const reaudit = auditTheme(forged);
+    assert.equal(reaudit.allPassed, true);
+    assert.equal(reaudit.failCount, 0);
+
+    // All 5 Studio modalities present with valid contract shape
+    assert(forged.lookKit && forged.lookKit.id === dna.name.toLowerCase());
+    assert.equal(forged.lookKit.mode, dna.surface);
+    assert(forged.lookKit.bg && forged.lookKit.bgTop && forged.lookKit.bgBottom && forged.lookKit.ink);
+    assert(Array.isArray(forged.lookKit.chartSeries) && forged.lookKit.chartSeries.length === 5);
+
+    assert(forged.stage3d && forged.stage3d.bgHex === forged.lookKit.bg && forged.stage3d.keyColor && forged.stage3d.rimColor);
+    assert(forged.cssVars && forged.cssVars.map["--bg"] === forged.lookKit.bg && forged.cssVars.map["--accent"] === forged.lookKit.accent);
+    assert(typeof forged.cssVars.cssText === "string" && forged.cssVars.cssText.includes(":root {"));
+    assert(forged.pptxPalette && forged.pptxPalette.bg === forged.lookKit.bg.slice(1) && forged.pptxPalette.accent === forged.lookKit.accent.slice(1));
+    assert(forged.sonicRecipe && forged.sonicRecipe.basePreset && forged.sonicRecipe.bpm > 0);
+    assert(Array.isArray(forged.repairs));
+  }
+});
+
+test("theme-forge.mjs repairs all 5 hostile-color traps to 0 contrast failures and passing CVD separation", () => {
+  const suite = buildHostileStressSuite();
+  assert.equal(suite.length, 5);
+  const results = runStressTests(suite);
+  assert.equal(results.length, 5);
+  const passedCount = results.filter((r) => r.passed).length;
+  assert.equal(passedCount, 5, "All 5 hostile-color traps must be repaired cleanly");
+
+  for (const r of results) {
+    assert.equal(r.passed, true, `${r.name} forged theme must pass`);
+    assert.equal(r.forgedContrastFails, 0, `${r.name} must have 0 contrast failures`);
+    assert.equal(r.forgedCvdPass, true, `${r.name} must pass CVD separation`);
+    assert(r.naiveContrastFails > 0, `${r.name} naive baseline must actually be hostile`);
+    assert(r.repairCount > 0 && r.repairs.length > 0, `${r.name} must log human-readable repair ledger`);
+  }
+});
+
+test("story-charts.js and look-kit.js accept custom forged themes (e.g. id: 'fjordgrid') via 100% token-driven rendering", async () => {
+  const lookSrc = read("production/kit/look-kit.js");
+  const chartSrc = read("production/kit/story-charts.js");
+  assert(!/look\.id\s*===\s*["']obsidian["']/.test(chartSrc), "story-charts.js must not hardcode look.id === 'obsidian'");
+
+  const lookKit = await import(
+    "data:text/javascript;base64," + Buffer.from(lookSrc, "utf8").toString("base64")
+  );
+  const charts = await import(
+    "data:text/javascript;base64," + Buffer.from(chartSrc, "utf8").toString("base64")
+  );
+
+  const fjordLight = forgeTheme({
+    name: "FjordGrid",
+    primary: "#0E5A6D",
+    accent: "#E5A93C",
+    surface: "light",
+    tone: "technical",
+    density: "airy",
+  });
+  const aegisDark = forgeTheme({
+    name: "AegisOps",
+    primary: "#1C4ED8",
+    accent: "#F97316",
+    surface: "dark",
+    tone: "bold",
+    density: "structured",
+  });
+
+  // Register custom forged look without mutating built-in LOOKS keys
+  const registered = lookKit.registerLook(fjordLight);
+  assert.equal(registered.id, "fjordgrid");
+  assert.equal(lookKit.getLook("fjordgrid").bg, fjordLight.lookKit.bg);
+  assert.deepEqual(Object.keys(lookKit.LOOKS).sort(), ["editorial", "obsidian", "studio", "swiss"]);
+
+  // Verify drawStageBackdrop uses forged tokens rather than obsidian hardcoded hexes
+  const capturedStops = [];
+  const baseCanvas = makeMockCanvas2D();
+  baseCanvas.ctx.createLinearGradient = () => ({
+    addColorStop(pos, color) {
+      capturedStops.push({ type: "linear", pos, color });
+    },
+  });
+  baseCanvas.ctx.createRadialGradient = () => ({
+    addColorStop(pos, color) {
+      capturedStops.push({ type: "radial", pos, color });
+    },
+  });
+
+  const resolvedLight = charts.drawStageBackdrop(baseCanvas.ctx, fjordLight.lookKit);
+  assert.equal(resolvedLight.id, "fjordgrid");
+  assert.equal(resolvedLight.isDark, false);
+  assert.equal(resolvedLight.sem.warn, fjordLight.lookKit.warn, "resolveLook must use look.warn without ad-hoc override");
+  assert.equal(resolvedLight.sem.metaInk, fjordLight.lookKit.inkMuted, "resolveLook must use look.inkMuted without ad-hoc override");
+  assert(
+    capturedStops.some((s) => s.type === "linear" && s.color === fjordLight.lookKit.bgTop),
+    "backdrop linear gradient must start at forged bgTop",
+  );
+  assert(
+    capturedStops.some((s) => s.type === "linear" && s.color === fjordLight.lookKit.bgBottom),
+    "backdrop linear gradient must end at forged bgBottom",
+  );
+  assert(
+    !capturedStops.some((s) => s.color === "#0B0E16" || s.color === "#07090E"),
+    "custom forged look must never fall back to obsidian backdrop hexes",
+  );
+
+  // All 5 primitives render deterministically & respect legibility floor on custom light & dark forged looks
+  const sampleData = makeSampleChartData();
+  const primitiveNames = ["morphBars", "slopeShift", "zoomOutlier", "annotatedTimeline", "counterfactualSplit"];
+  for (const forged of [fjordLight, aegisDark]) {
+    for (const name of primitiveNames) {
+      const a = makeMockCanvas2D();
+      const b = makeMockCanvas2D();
+      charts[name](a.ctx, forged.lookKit, sampleData, { progress: 0.88, timeSec: 4.2 });
+      charts[name](b.ctx, forged.lookKit, sampleData, { progress: 0.88, timeSec: 4.2 });
+      assert(a.ops.length > 20, `${name} (${forged.lookKit.id}) should draw full scene`);
+      assert.deepEqual(a.ops, b.ops, `${name} (${forged.lookKit.id}) must draw deterministically`);
+      for (const f of a.fonts) {
+        const m = /(\d+(?:\.\d+)?)px/.exec(f);
+        assert(m && Number(m[1]) >= charts.LEGIBILITY.MIN_META_PX, `${name} (${forged.lookKit.id}) broke legibility floor: ${f}`);
+      }
+    }
+  }
+});
+
+test("foley.py exposes two-pass linear loudnorm CLI and helpers while remaining backward-compatible", () => {
+  const foleySrc = read("production/kit/foley.py");
+  assert(foleySrc.includes("def measure_loudnorm("));
+  assert(foleySrc.includes("def apply_linear_loudnorm("));
+  assert(foleySrc.includes("linear_loudnorm=False"));
+  assert(foleySrc.includes("--linear-loudnorm"));
+  assert(foleySrc.includes("linear=true"));
+  assert(foleySrc.includes("DEFAULT_LINEAR_LOUDNORM_LRA = 7.0"));
+  assert(foleySrc.includes("DEFAULT_LINEAR_LOUDNORM_LUFS = -16.0"));
+});
+
 
 
 

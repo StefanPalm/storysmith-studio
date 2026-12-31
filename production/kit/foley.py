@@ -7,17 +7,49 @@
     m.put(5.0, piano('A4', 2.0, vel=.5), .5, bus='mus')
     m.voice('track.wav')                            # everything else dips while somebody speaks
     m.write('out.wav', room=(.5, .35), hits=[3.14]) # room = (size in seconds, wet) ; hits are checked for a transient on the cue
+    m.write('out.wav', linear_loudnorm=True)        # optional two-pass linear loudnorm (preserves quiet-breath hush)
 
 Run with: uv run --with numpy,scipy python score.py. A sound is a mono array at 48 kHz, peaking near 1. Layer two or three for anything that matters.
-Leave air before the sound that matters: Mix.hush(a, b, depth) pulls every bed down, so the next thing you hear has power."""
+Leave air before the sound that matters: Mix.hush(a, b, depth) pulls every bed down, so the next thing you hear has power.
+CLI loudnorm pass (stdlib + ffmpeg, no numpy required):
+    python3 production/kit/foley.py --linear-loudnorm --in mix.wav --out master.wav --target-lufs -16 --target-tp -1.5 --lra 7"""
 
-import numpy as np
-from scipy.signal import butter, sosfilt, fftconvolve, resample_poly
-from scipy.io import wavfile
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+try:
+    import numpy as np
+    from scipy.signal import butter, sosfilt, fftconvolve, resample_poly
+    from scipy.io import wavfile
+
+    HAS_DSP_DEPS = True
+except ImportError:
+    np = None
+    butter = sosfilt = fftconvolve = resample_poly = wavfile = None
+    HAS_DSP_DEPS = False
 
 SR = 48000
-rng = np.random.default_rng(23)
-TAU = 2 * np.pi
+rng = np.random.default_rng(23) if HAS_DSP_DEPS else None
+TAU = 2 * math.pi
+
+DEFAULT_LINEAR_LOUDNORM_LUFS = -16.0
+DEFAULT_LINEAR_LOUDNORM_TP = -1.5
+DEFAULT_LINEAR_LOUDNORM_LRA = 7.0
+
+
+def _require_dsp_deps():
+    if not HAS_DSP_DEPS:
+        raise ImportError(
+            "foley.py synthesis requires numpy and scipy. Run via: uv run --with numpy,scipy python <script>"
+        )
 
 
 # ---------- filters, time, envelopes ----------
@@ -656,6 +688,7 @@ def make_ir(size=0.5, bright=5000, pre=0.012, seed=3):
 
 class Mix:
     def __init__(s, dur, seed=23):
+        _require_dsp_deps()
         global rng
         rng = np.random.default_rng(seed)
         s.dur = dur
@@ -738,8 +771,12 @@ class Mix:
         level=0.12,
         hits_tol=(-0.015, 0.030),
         hit_stems=("fx", "mus"),
+        linear_loudnorm=False,
+        target_lufs=None,
+        target_tp=DEFAULT_LINEAR_LOUDNORM_TP,
+        target_lra=DEFAULT_LINEAR_LOUDNORM_LRA,
     ):
-        """room=(seconds, wet) ; level = how much quiet passages are lifted (0 = leave silence alone) ; lufs = rough final loudness ; hit_stems = stems inspected for cue transients"""
+        """room=(seconds, wet) ; level = how much quiet passages are lifted (0 = leave silence alone) ; lufs = rough final loudness ; hit_stems = stems inspected for cue transients ; linear_loudnorm = optional two-pass linear EBU R128 mastering (preserves quiet-breath hush)"""
         T = np.arange(s.N + 4 * SR) / SR
         ir = make_ir(room[0])
         out = np.zeros((s.N + 4 * SR, 2))
@@ -855,4 +892,287 @@ class Mix:
                     f"  no clear hit at {c:.3f} s ({20 * np.log10(max(best_ratio, 1e-6)):.1f} dB)"
                 )
             print(f"hits on cue: {ok}/{len(hits)}")
+        if linear_loudnorm:
+            ln_target = float(lufs if target_lufs is None else target_lufs)
+            ln_res = apply_linear_loudnorm(
+                path,
+                path,
+                target_lufs=ln_target,
+                target_tp=float(target_tp),
+                target_lra=float(target_lra),
+                sample_rate=SR,
+            )
+            p2 = ln_res.get("pass2") or {}
+            print(
+                f"linear loudnorm ({ln_res['mode']}): "
+                f"I={p2.get('output_i', '?')} LUFS, "
+                f"TP={p2.get('output_tp', '?')} dBTP, "
+                f"LRA={p2.get('output_lra', '?')} LU"
+            )
         return stems
+
+
+# ---------- two-pass linear loudnorm (Lab 12: preserves QUIET_BREATH dynamics) ----------
+def _is_finite_stat(value):
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def parse_loudnorm_stats(stderr_text):
+    """Extract the final ffmpeg loudnorm JSON statistics block from stderr."""
+    matches = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr_text or "", flags=re.DOTALL)
+    if not matches:
+        return None
+    try:
+        return json.loads(matches[-1])
+    except json.JSONDecodeError:
+        return None
+
+
+def measure_loudnorm(
+    wav_path,
+    target_lufs=DEFAULT_LINEAR_LOUDNORM_LUFS,
+    target_tp=DEFAULT_LINEAR_LOUDNORM_TP,
+    target_lra=DEFAULT_LINEAR_LOUDNORM_LRA,
+    ffmpeg_bin="ffmpeg",
+):
+    """Run Pass 1 of EBU R128 two-pass loudnorm measurement without altering the audio."""
+    src = Path(wav_path)
+    if not src.exists():
+        raise FileNotFoundError(f"Audio file not found: {src}")
+    if shutil.which(ffmpeg_bin) is None:
+        raise FileNotFoundError(f"ffmpeg binary not found on PATH: {ffmpeg_bin}")
+
+    af = (
+        f"loudnorm=I={float(target_lufs):.2f}"
+        f":TP={float(target_tp):.2f}"
+        f":LRA={float(target_lra):.2f}"
+        f":print_format=json"
+    )
+    proc = subprocess.run(
+        [ffmpeg_bin, "-hide_banner", "-nostats", "-i", str(src), "-af", af, "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg loudnorm Pass 1 failed ({proc.returncode}): {proc.stderr[-500:]}")
+
+    stats = parse_loudnorm_stats(proc.stderr)
+    if not stats:
+        raise RuntimeError("ffmpeg loudnorm Pass 1 did not emit parseable JSON statistics.")
+
+    required = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+    linear_ready = all(_is_finite_stat(stats.get(k)) for k in required)
+    return {
+        "src": str(src),
+        "targets": {
+            "I": float(target_lufs),
+            "TP": float(target_tp),
+            "LRA": float(target_lra),
+        },
+        "stats": stats,
+        "linear_ready": linear_ready,
+    }
+
+
+def apply_linear_loudnorm(
+    src_wav,
+    dst_wav=None,
+    target_lufs=DEFAULT_LINEAR_LOUDNORM_LUFS,
+    target_tp=DEFAULT_LINEAR_LOUDNORM_TP,
+    target_lra=DEFAULT_LINEAR_LOUDNORM_LRA,
+    sample_rate=SR,
+    ffmpeg_bin="ffmpeg",
+):
+    """Apply two-pass linear EBU R128 loudnorm so quiet-breath passages keep their hush.
+
+    Single-pass dynamic loudnorm pumps quiet breath windows back up toward target loudness.
+    Two-pass linear=true uses Pass 1 measurements to apply a constant gain + true-peak ceiling,
+    preserving deliberate dynamic contrast (LRA=7 default, -16 LUFS, -1.5 dBTP).
+    """
+    src = Path(src_wav)
+    dst = Path(dst_wav) if dst_wav is not None else src
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    pass1 = measure_loudnorm(
+        src,
+        target_lufs=target_lufs,
+        target_tp=target_tp,
+        target_lra=target_lra,
+        ffmpeg_bin=ffmpeg_bin,
+    )
+    st = pass1["stats"]
+
+    if pass1["linear_ready"]:
+        mode = "two-pass-linear"
+        af = (
+            f"loudnorm=I={float(target_lufs):.2f}"
+            f":TP={float(target_tp):.2f}"
+            f":LRA={float(target_lra):.2f}"
+            f":measured_I={float(st['input_i']):.2f}"
+            f":measured_LRA={float(st['input_lra']):.2f}"
+            f":measured_TP={float(st['input_tp']):.2f}"
+            f":measured_thresh={float(st['input_thresh']):.2f}"
+            f":offset={float(st['target_offset']):.2f}"
+            f":linear=true:print_format=json"
+        )
+    else:
+        mode = "single-pass-fallback"
+        af = (
+            f"loudnorm=I={float(target_lufs):.2f}"
+            f":TP={float(target_tp):.2f}"
+            f":LRA={float(target_lra):.2f}"
+            f":print_format=json"
+        )
+
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".foley-loudnorm-", suffix=dst.suffix or ".wav", dir=str(dst.parent))
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(src),
+                "-af",
+                af,
+                "-ar",
+                str(int(sample_rate)),
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg loudnorm Pass 2 failed ({proc.returncode}): {proc.stderr[-500:]}"
+            )
+        os.replace(tmp_path, dst)
+        pass2_stats = parse_loudnorm_stats(proc.stderr) or {}
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    return {
+        "mode": mode,
+        "src": str(src),
+        "dst": str(dst),
+        "targets": {
+            "I": float(target_lufs),
+            "TP": float(target_tp),
+            "LRA": float(target_lra),
+        },
+        "pass1": st,
+        "pass2": pass2_stats,
+    }
+
+
+def build_arg_parser():
+    parser = argparse.ArgumentParser(
+        prog="foley.py",
+        description=(
+            "StorySmith Studio foley & mastering toolkit. Use --linear-loudnorm to run "
+            "two-pass linear EBU R128 loudness normalization (preserving QUIET_BREATH dynamics)."
+        ),
+    )
+    parser.add_argument("--in", dest="input_wav", help="Input WAV/audio path")
+    parser.add_argument("--out", dest="output_wav", help="Output WAV/audio path (defaults to in-place on --in)")
+    parser.add_argument(
+        "--linear-loudnorm",
+        action="store_true",
+        help="Run two-pass linear EBU R128 loudnorm (preserves quiet-breath dynamic hush)",
+    )
+    parser.add_argument(
+        "--measure-only",
+        action="store_true",
+        help="Measure Pass 1 EBU R128 loudness stats without writing audio",
+    )
+    parser.add_argument(
+        "--target-lufs",
+        type=float,
+        default=DEFAULT_LINEAR_LOUDNORM_LUFS,
+        help=f"Target integrated loudness in LUFS (default: {DEFAULT_LINEAR_LOUDNORM_LUFS})",
+    )
+    parser.add_argument(
+        "--target-tp",
+        type=float,
+        default=DEFAULT_LINEAR_LOUDNORM_TP,
+        help=f"Target true peak ceiling in dBTP (default: {DEFAULT_LINEAR_LOUDNORM_TP})",
+    )
+    parser.add_argument(
+        "--lra",
+        type=float,
+        default=DEFAULT_LINEAR_LOUDNORM_LRA,
+        help=f"Target loudness range in LU (default: {DEFAULT_LINEAR_LOUDNORM_LRA})",
+    )
+    parser.add_argument(
+        "--sample-rate",
+        type=int,
+        default=SR,
+        help=f"Output sample rate in Hz (default: {SR})",
+    )
+    parser.add_argument("--json", action="store_true", help="Print JSON result to stdout")
+    return parser
+
+
+def main(argv=None):
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    if not args.linear_loudnorm and not args.measure_only:
+        parser.print_help()
+        return 0
+    if not args.input_wav:
+        parser.error("--in <path> is required with --linear-loudnorm or --measure-only")
+
+    if args.measure_only:
+        res = measure_loudnorm(
+            args.input_wav,
+            target_lufs=args.target_lufs,
+            target_tp=args.target_tp,
+            target_lra=args.lra,
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            st = res["stats"]
+            print(
+                f"Measured {res['src']}: I={st.get('input_i')} LUFS, "
+                f"TP={st.get('input_tp')} dBTP, LRA={st.get('input_lra')} LU "
+                f"(linear_ready={res['linear_ready']})"
+            )
+        return 0
+
+    res = apply_linear_loudnorm(
+        args.input_wav,
+        dst_wav=args.output_wav or args.input_wav,
+        target_lufs=args.target_lufs,
+        target_tp=args.target_tp,
+        target_lra=args.lra,
+        sample_rate=args.sample_rate,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        p1 = res["pass1"]
+        p2 = res["pass2"]
+        print(
+            f"[{res['mode']}] {res['src']} -> {res['dst']} | "
+            f"in: I={p1.get('input_i')} LUFS TP={p1.get('input_tp')} dBTP LRA={p1.get('input_lra')} LU -> "
+            f"out: I={p2.get('output_i')} LUFS TP={p2.get('output_tp')} dBTP LRA={p2.get('output_lra')} LU "
+            f"({p2.get('normalization_type', 'linear')})"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

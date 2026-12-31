@@ -12,6 +12,7 @@
     "deliver:scrolly": "node delivery/deliver-scrolly.mjs",
     "transmute": "node delivery/transmute.mjs",
     "redteam": "node field/redteam-report.mjs",
+    "forge:theme": "node production/kit/theme-forge.mjs",
     "render:canvas": "node production/kit/render-canvas.mjs",
     "rehearsal:xray": "uv run --with numpy,scipy python rehearsal/xray.py",
     "studio": "node preview/studio.mjs",
