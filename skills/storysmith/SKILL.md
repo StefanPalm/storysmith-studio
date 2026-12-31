@@ -63,6 +63,11 @@ Do not treat one script and visual format as both a speaker deck and a standalon
 
 - **Live Presentation Mode** (human speaker in the room): 3–10 minutes, speaker-paced visuals that wait for the human voice, editable `.pptx` with Presenter View rehearsal notes (`rehearse.md`), and optional practice voice for rehearsal only.
 - **Short Film Mode** (standalone async video): 60–90 seconds (~130–180 spoken words), zero slide chrome (no slide numbers, eyebrows, bullet lists or KPI boxes), one continuous visual world with 12–20 timed visual morphs per minute synced to voice timestamps (`timing.json`), deliberate silent breaths before the central reveal and at the close, voice-ducked synthesized sound design (`production/kit/foley.py`), and a mandatory blind-critic 12-frame contact-sheet pass plus repair round before final delivery.
+- **Multi-Room Transmutation ("One Spine, Five Rooms"):** When a speaker asks to adapt one stabilized `story.json` for multiple rooms or formats, route to `npm run transmute` (`delivery/README.md`) to compile room-native artifacts from the same locked spine—**Executive Brief** (`deliver:brief`), **Team Deck** (`deliver:pptx`), **Short Film 16:9 / 9:16** (`render:canvas`), **Scrollytelling Essay** (`deliver:scrolly`), and **Audio-Only Cut** (`deliver:audio`)—verified via `checkArtifactContract` so zero facts drift and zero `sources[].limit` caveats drop.
+
+## Optional adversarial stress-test (quiet by default)
+
+Stay quiet about adversarial room simulations during normal drafting and never dump 4-persona inner-monologue walls unprompted. Once a draft stabilizes and passes `check.mjs`, you may offer at most a single concise opt-in line (*"Want me to stress-test this against a skeptical room and build a Q&A Battle Card?"*). If the speaker opts in, follow the sibling `story-redteam` skill (`../story-redteam/SKILL.md`): lead with only the top 2–3 Split-Channel surgical repairs and the `<= 45`-word Q&A Battle Card, keeping the full 4-persona Heat-Map HTML (`npm run redteam`) strictly opt-in. Treat every simulated reaction as a hypothesis, never real listener evidence.
 
 ## Play the story back
 

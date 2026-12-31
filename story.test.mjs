@@ -29,6 +29,28 @@ import {
   buildShowNotes,
   inferDefaultCues,
 } from "./delivery/deliver-audio.mjs";
+import {
+  parseArgs as parseDeliverBriefArgs,
+  renderExecutiveBriefHtml,
+} from "./delivery/deliver-brief.mjs";
+import {
+  parseArgs as parseDeliverScrollyArgs,
+  renderScrollyHtml,
+} from "./delivery/deliver-scrolly.mjs";
+import {
+  parseArgs as parseTransmuteArgs,
+  resolveRooms,
+  transmute,
+} from "./delivery/transmute.mjs";
+import {
+  parseArgs as parseRedteamArgs,
+  validateSimulation,
+  checkSplitChannelDefense,
+  computeRoomMetrics,
+  compareSimulations,
+  checkZeroBloat,
+  renderRedteamReportHtml,
+} from "./field/redteam-report.mjs";
 import { execFileSync } from "node:child_process";
 const read = (path) => fs.readFileSync(path, "utf8");
 const sample = () => JSON.parse(read("launch/calls/story.json"));
@@ -1881,6 +1903,382 @@ test("deliver-audio.mjs inferDefaultCues, buildChapterMetadata, and buildShowNot
   assert(notes.includes("Single boiler line sample; does not measure fleet-wide prevalence."));
   assert(notes.includes("Confirm sensor firmware revision across Plant B."));
 });
+
+test("deliver-brief.mjs compiles a zero-CDN Look-Kit Executive Decision Brief that preserves coreContract facts and sources[].limit caveats", async () => {
+  const defaults = parseDeliverBriefArgs([]);
+  assert.equal(defaults.source, "launch/calls/story.json");
+  assert.equal(defaults.look, "swiss");
+  assert.equal(defaults.help, false);
+  assert.throws(() => parseDeliverBriefArgs(["--look", "cyber"]), /Invalid --look/);
+  assert.throws(() => parseDeliverBriefArgs(["--bogus"]), /Unknown option/);
+
+  const story = sample();
+  story.sources = [
+    {
+      id: "dispatch-log",
+      locator: "dispatch-sample.csv",
+      evidence: "Three logged calls showing manual routing overhead.",
+      limit: "Illustrative three-call dispatch sample; does not measure annual fleet volume.",
+    },
+  ];
+  const swissHtml = renderExecutiveBriefHtml(story, { look: "swiss" });
+  const editorialHtml = renderExecutiveBriefHtml(story, { look: "editorial" });
+
+  // Zero CDN / external resource references
+  assert(!/https?:\/\//i.test(swissHtml), "Executive Brief must contain zero external URLs");
+  assert(swissHtml.includes('data-look="swiss"'));
+  assert(editorialHtml.includes('data-look="editorial"'));
+  assert(swissHtml.includes("Executive Decision Brief"));
+
+  // Every sources[].limit caveat is preserved explicitly
+  for (const src of story.sources) {
+    if (src.limit) {
+      assert(
+        swissHtml.includes(src.limit),
+        `Executive Brief must preserve source caveat: ${src.limit}`,
+      );
+    }
+  }
+
+  // Passes Layer 1 checkArtifactContract strictly (0 errors, 0 dropped caveats)
+  const audit = checkArtifactContract(story, swissHtml, {
+    strict: true,
+    artifactName: "exec-brief.html",
+    checkColors: false,
+  });
+  assert.equal(audit.ok, true, `Expected strict contract pass, got: ${JSON.stringify(audit.findings)}`);
+  assert(audit.checkedCaveats >= 1 && audit.matchedCaveats === audit.checkedCaveats);
+  assert.equal(audit.findings.filter((i) => i.rule === "contract-caveat-dropped").length, 0);
+});
+
+test("deliver-scrolly.mjs compiles a zero-CDN interactive Scrollytelling Essay with renderFrame(t), 16:9/9:16 toggle, and preserved caveats", async () => {
+  const defaults = parseDeliverScrollyArgs([]);
+  assert.equal(defaults.source, "launch/calls/story.json");
+  assert.equal(defaults.look, null);
+  assert.equal(defaults.help, false);
+  assert.throws(() => parseDeliverScrollyArgs(["--look", "invalid"]), /Invalid --look/);
+  assert.throws(() => parseDeliverScrollyArgs(["--unknown"]), /Unknown option/);
+
+  const story = sample();
+  story.sources = [
+    {
+      id: "dispatch-log",
+      locator: "dispatch-sample.csv",
+      evidence: "Three logged calls showing manual routing overhead.",
+      limit: "Illustrative three-call dispatch sample; does not measure annual fleet volume.",
+    },
+  ];
+  const customVisuals = "window.__customSceneMarker = true; window.renderFrame = function(t) { window.__lastT = t; };";
+  const html = renderScrollyHtml(story, {
+    look: "editorial",
+    visualsSource: customVisuals,
+  });
+
+  // Zero CDN / remote references
+  assert(!/https?:\/\//i.test(html), "Scrollytelling Essay must contain zero external URLs");
+  assert(html.includes('data-look="editorial"'));
+  assert(html.includes("window.renderFrame"));
+  assert(html.includes("window.__customSceneMarker = true"));
+  assert(html.includes('data-aspect="16:9"') && html.includes('data-aspect="9:16"'));
+  assert(html.includes("aspectWideBtn") && html.includes("aspectTallBtn"));
+
+  // Preserves every sources[].limit caveat
+  for (const src of story.sources) {
+    if (src.limit) {
+      assert(html.includes(src.limit), `Scrollytelling Essay must preserve caveat: ${src.limit}`);
+    }
+  }
+
+  // Passes Layer 1 checkArtifactContract strictly
+  const audit = checkArtifactContract(story, html, {
+    strict: true,
+    artifactName: "scrollytelling.html",
+    checkColors: false,
+  });
+  assert.equal(audit.ok, true, `Expected strict contract pass, got: ${JSON.stringify(audit.findings)}`);
+  assert(audit.checkedCaveats >= 1 && audit.matchedCaveats === audit.checkedCaveats);
+});
+
+test("transmute.mjs parses CLI flags, resolves room aliases, and compiles & verifies offline rooms end-to-end", async () => {
+  const defaults = parseTransmuteArgs([]);
+  assert.equal(defaults.source, "launch/calls/story.json");
+  assert.deepEqual(defaults.rooms, [
+    "brief",
+    "pptx",
+    "film16x9",
+    "film9x16",
+    "scrolly",
+    "audio",
+  ]);
+  assert.equal(defaults.verify, false);
+
+  assert.deepEqual(resolveRooms("all"), [
+    "brief",
+    "pptx",
+    "film16x9",
+    "film9x16",
+    "scrolly",
+    "audio",
+  ]);
+  assert.deepEqual(resolveRooms("offline"), ["brief", "scrolly"]);
+  assert.deepEqual(resolveRooms("film,audio,film16x9"), ["film16x9", "film9x16", "audio"]);
+  assert.throws(() => resolveRooms("brief,hologram"), /Unknown room/);
+  assert.throws(() => parseTransmuteArgs(["--unknown"]), /Unknown option/);
+
+  const parsed = parseTransmuteArgs([
+    "launch/calls/story.json",
+    "--rooms",
+    "brief,pptx,film16x9,film9x16,scrolly,audio",
+    "--out",
+    "build/test-rooms",
+    "--verify",
+    "--strict",
+  ]);
+  assert.equal(parsed.rooms.length, 6);
+  assert.equal(parsed.verify, true);
+  assert.equal(parsed.strict, true);
+  assert.equal(parsed.out, "build/test-rooms");
+
+  // Dry-run does not touch disk or invoke heavy tools
+  const dry = transmute("launch/calls/story.json", {
+    rooms: ["brief", "pptx", "audio"],
+    out: "build/dry-check",
+    dryRun: true,
+  });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.outputs.length, 3);
+
+  // Real end-to-end compilation of zero-dependency rooms (brief + scrolly) with --verify --strict
+  const tmpDir = fs.mkdtempSync("/tmp/storysmith-transmute-");
+  try {
+    const result = transmute("launch/calls/story.json", {
+      rooms: ["brief", "scrolly"],
+      out: tmpDir,
+      verify: true,
+      strict: true,
+    });
+    assert.equal(result.outputs.length, 2);
+    assert.equal(result.verification.ok, true);
+    assert.equal(result.verification.results.length, 2);
+    assert(fs.existsSync(`${tmpDir}/exec-brief.html`));
+    assert(fs.existsSync(`${tmpDir}/scrollytelling.html`));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("field/redteam-report.mjs validates schema, enforces Split-Channel Defense, computes before/after deltas, and renders zero-CDN progressive-disclosure HTML", () => {
+  const cli = parseRedteamArgs(["redteam.json", "--story", "story.json", "--full", "--look", "obsidian"]);
+  assert.equal(cli.sim, "redteam.json");
+  assert.equal(cli.story, "story.json");
+  assert.equal(cli.full, true);
+  assert.equal(cli.look, "obsidian");
+  assert.throws(() => parseRedteamArgs(["--look", "invalid"]), /Invalid --look/);
+
+  const storyV1 = sample();
+  const storyV2 = structuredClone(storyV1);
+  storyV2.beats[1].spoken = `${storyV2.beats[1].spoken} Add a two-week canary with instant rollback.`;
+
+  const makeSim = ({ story, trustBoost = 0, cut = "v1", longSpokenRepair = false, longQa = false } = {}) => ({
+    version: 1,
+    kind: "adversarial-room-simulation",
+    epistemicStatus: "simulated-hypothesis",
+    storyTitle: story.title,
+    storyCut: cut,
+    roomContext: {
+      roomSummary: "Operations leadership deciding whether to approve a two-week routing pilot.",
+      decisionStakes: "Approve a low-risk pilot or keep existing manual triage.",
+      speakerAssumptions: ["Pilot uses existing call logs without hiring headcount."],
+    },
+    personas: [
+      { id: "skeptical_cfo", name: "Skeptical CFO", role: "Resource Owner", incentive: "Protect operating margin and avoid hidden transition costs" },
+      { id: "burntout_staff_eng", name: "Staff Engineer", role: "Operator", incentive: "Avoid dual-maintenance tax and pager load" },
+      { id: "risk_compliance_advocate", name: "Risk Lead", role: "Customer Advocate", incentive: "Bound customer blast radius and audit exposure" },
+      { id: "impatient_exec", name: "VP Ops", role: "Decision-Maker", incentive: "Get a crisp bounded ask without throat-clearing" },
+    ],
+    beats: story.beats.map((b, idx) => ({
+      beatId: b.id,
+      chapter: b.chapter,
+      spoken: b.spoken,
+      evaluations: [
+        {
+          personaId: "skeptical_cfo",
+          attention: 6 + (trustBoost ? 2 : 0),
+          trust_delta: idx === 1 ? -1 + trustBoost : 1,
+          inner_monologue: "What does this cost and what stops if we fund it?",
+          objection_triggered: idx === 1 && !trustBoost ? "No transition cost or pilot bound stated." : null,
+          defect_type: idx === 1 && !trustBoost ? "unstated_cost" : null,
+          checkout_risk: idx === 1 && !trustBoost,
+        },
+        {
+          personaId: "burntout_staff_eng",
+          attention: 7,
+          trust_delta: idx === 2 ? -1 + trustBoost : 1,
+          inner_monologue: "Who carries the pager during cutover and rollback?",
+          objection_triggered: idx === 2 && !trustBoost ? "Rollback path is not yet visible." : null,
+          defect_type: idx === 2 && !trustBoost ? "dual_state_denial" : null,
+          checkout_risk: false,
+        },
+        {
+          personaId: "risk_compliance_advocate",
+          attention: 7,
+          trust_delta: idx === 1 ? 0 + trustBoost : 1,
+          inner_monologue: "Are edge cohorts protected behind a canary gate?",
+          objection_triggered: null,
+          defect_type: null,
+          checkout_risk: false,
+        },
+        {
+          personaId: "impatient_exec",
+          attention: 8,
+          trust_delta: 1,
+          inner_monologue: "Clear pacing; keep the closing ask concrete and owned.",
+          objection_triggered: null,
+          defect_type: null,
+          checkout_risk: false,
+        },
+      ],
+    })),
+    top_structural_repairs: [
+      {
+        rank: 1,
+        title: "Name the 2-week canary gate aloud and show rollback triggers on screen",
+        target_beats: [story.beats[1].id],
+        personas_affected: ["skeptical_cfo", "burntout_staff_eng"],
+        defect_type: "unstated_cost",
+        spoken_guardrail: longSpokenRepair
+          ? "We will publish a full twelve-step cost breakdown covering every engineering team, migration budget, staging cluster, compliance review, procurement cycle, audit log, and contingency threshold right here in the spoken opening."
+          : "Run a two-week single-team canary with instant rollback before scaling.",
+        visual_channel: "Visual gate card: 2-week canary · auto-rollback on >1% error rate · zero dual-write.",
+        qa_offload_ids: ["q1", "q2"],
+      },
+      {
+        rank: 2,
+        title: "Keep high-risk cohorts on manual approval until two clean audits",
+        target_beats: [story.beats[2].id],
+        personas_affected: ["risk_compliance_advocate"],
+        defect_type: "blast_radius_blindspot",
+        spoken_guardrail: "Keep the existing approval path live for high-risk cohorts.",
+        visual_channel: "Cohort gate table on beat visual.",
+        qa_offload_ids: ["q3"],
+      },
+    ],
+    hardest_questions: [
+      {
+        id: "q1",
+        personaId: "skeptical_cfo",
+        severity: "critical",
+        target_beat: story.beats[1].id,
+        question: "What stops on the roadmap if we fund this pilot?",
+        "15_second_counter_answer": longQa
+          ? "This answer intentionally exceeds forty five words so the deterministic Split-Channel Defense gate flags it for trimming before rehearsal because long defensive monologues during executive Q and A lose the room, obscure the concrete proof, and break the fifteen second counter-answer discipline that keeps a live discussion crisp and credible."
+          : "Nothing stops; the two-week pilot reuses existing call logs and takes one engineer two days.",
+        if_pressed_harder_proof: "Cite existing log sample and two-day scoping note from source 1.",
+      },
+      {
+        id: "q2",
+        personaId: "burntout_staff_eng",
+        severity: "high",
+        target_beat: story.beats[2].id,
+        question: "How fast can we roll back if routing misfires?",
+        "15_second_counter_answer": "One feature flag reverts routing in under thirty seconds with zero schema change.",
+        if_pressed_harder_proof: "Point to the rollback gate shown on the beat visual.",
+      },
+      {
+        id: "q3",
+        personaId: "risk_compliance_advocate",
+        severity: "high",
+        target_beat: story.beats[2].id,
+        question: "How are edge accounts shielded from silent misrouting?",
+        "15_second_counter_answer": "Edge accounts stay on the manual path until two consecutive clean weekly audits pass.",
+        if_pressed_harder_proof: "Reference the explicit source limit caveat in story.json.",
+      },
+      {
+        id: "q4",
+        personaId: "impatient_exec",
+        severity: "critical",
+        target_beat: story.beats[story.beats.length - 1].id,
+        question: "What exact decision do you want before we leave this room?",
+        "15_second_counter_answer": "Approve the two-week pilot with one named owner and a Friday go/no-go review.",
+        if_pressed_harder_proof: "Named pilot owner, start date, and Friday review slot.",
+      },
+      {
+        id: "q5",
+        personaId: "skeptical_cfo",
+        severity: "medium",
+        target_beat: story.beats[0].id,
+        question: "Is the three-call sample representative of full monthly volume?",
+        "15_second_counter_answer": "No—it is an illustrative sample, which is why we test on two weeks of live volume first.",
+        if_pressed_harder_proof: "Explicitly echoes sources[].limit rather than overclaiming.",
+      },
+      {
+        id: "q6",
+        personaId: "burntout_staff_eng",
+        severity: "medium",
+        target_beat: story.beats[1].id,
+        question: "Does this add a second on-call rotation for support engineering?",
+        "15_second_counter_answer": "No new rotation; alerts route to the existing queue owner with an automated circuit breaker.",
+        if_pressed_harder_proof: "Existing escalation policy covers the canary threshold.",
+      },
+    ],
+  });
+
+  const simV1 = makeSim({ story: storyV1, trustBoost: 0, cut: "v1" });
+  const simV2 = makeSim({ story: storyV2, trustBoost: 1, cut: "v2" });
+
+  // 1. Schema validation passes cleanly on valid simulation and rejects missing epistemic tag
+  const v1Check = validateSimulation(simV1, storyV1);
+  assert.equal(v1Check.ok, true, `Expected valid simulation, got: ${JSON.stringify(v1Check.errors)}`);
+  const badSim = structuredClone(simV1);
+  badSim.epistemicStatus = "real-audience-data";
+  const badCheck = validateSimulation(badSim, storyV1);
+  assert.equal(badCheck.ok, false);
+  assert(badCheck.errors.some((e) => /simulated-hypothesis/.test(e)));
+
+  // 2. Split-Channel Defense passes on tight repairs & flags long spoken repair / >45w Q&A
+  const splitOk = checkSplitChannelDefense(simV1);
+  assert.equal(splitOk.ok, true, `Expected clean Split-Channel audit, got: ${JSON.stringify(splitOk.errors)}`);
+  const splitBad = checkSplitChannelDefense(makeSim({ story: storyV1, longSpokenRepair: true, longQa: true }));
+  assert.equal(splitBad.ok, false);
+  assert(splitBad.errors.some((e) => /spoken_guardrail/.test(e)));
+  assert(splitBad.errors.some((e) => /15_second_counter_answer/.test(e)));
+
+  // 3. Metrics, Before/After Delta & Zero-Bloat gate
+  const m1 = computeRoomMetrics(simV1);
+  const m2 = computeRoomMetrics(simV2);
+  assert(m2.overall.netTrust > m1.overall.netTrust);
+  const delta = compareSimulations(simV1, simV2);
+  assert(delta.overallDelta.netTrustDelta > 0);
+  const bloat = checkZeroBloat(storyV1, storyV2);
+  assert.equal(bloat.ok, true);
+
+  // 4. Offline Look-Kit HTML generation: compact default collapses deep dive, --full expands it
+  const compactHtml = renderRedteamReportHtml({
+    sim: simV2,
+    story: storyV2,
+    simBefore: simV1,
+    storyBefore: storyV1,
+    defaultLook: "swiss",
+    defaultView: "compact",
+  });
+  const fullHtml = renderRedteamReportHtml({
+    sim: simV2,
+    story: storyV2,
+    simBefore: simV1,
+    storyBefore: storyV1,
+    defaultLook: "obsidian",
+    defaultView: "full",
+  });
+
+  assert(!/https?:\/\//i.test(compactHtml), "Red-team report must have zero external URLs");
+  assert(compactHtml.includes("Top 2 Surgical Repairs"));
+  assert(compactHtml.includes("Q&amp;A Battle Card"));
+  assert(compactHtml.includes('<details class="deep-dive" id="deep-dive-drawer">'), "Compact mode keeps deep-dive collapsed");
+  assert(fullHtml.includes('<details class="deep-dive" id="deep-dive-drawer" open>'), "--full expands deep-dive drawer");
+  assert(fullHtml.includes("Before / After") || fullHtml.includes("Before/After"));
+  assert(fullHtml.includes("simulated hypotheses"));
+});
+
 
 
 

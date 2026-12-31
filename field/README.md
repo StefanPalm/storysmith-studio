@@ -46,3 +46,14 @@ Create a private plan with these fields, adapting the references and exact quote
 ```
 
 Run `npm run --silent evaluate -- projects/plan.json projects/response.json` with the latest JSON export per session. Keep the original renders. The report matches responses to specific films and goals. Do not mix guided comments with unaided recall or infer outcomes from silence.
+
+## Opt-in adversarial room stress-test (simulated hypothesis)
+
+Before running real listener sessions, you can optionally stress-test a stabilized draft against four skeptical room personas using the `story-redteam` skill and validate or render its offline report:
+
+```sh
+npm run redteam -- projects/NAME/redteam.json --story projects/NAME/story.json --validate-only
+npm run redteam -- projects/NAME/redteam.json --story projects/NAME/story.json --out build/NAME/redteam-report.html
+```
+
+The generated Look-Kit HTML defaults to a compact view showing only the **top 2–3 Split-Channel surgical repairs** and a printable `<= 45`-word **Q&A Battle Card**, with an expandable drawer for the full 4-persona Attention & Trust Heat-Map and Beat Autopsy (pass `--full` to expand it by default, and `--before` / `--story-before` for Before/After Delta charts). Keep `redteam.json` strictly separate from `story.json` and treat every simulated persona reaction as a `simulated-hypothesis`—never a substitute for real human listeners above.
