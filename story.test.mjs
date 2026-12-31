@@ -6,9 +6,14 @@ import {
   rehearse,
   checkShortFilm,
 } from "./skills/story-architecture/scripts/check.mjs";
-import { auditCoherence } from "./skills/story-architecture/scripts/check-coherence.mjs";
+import {
+  auditCoherence,
+  extractCoreContract,
+  checkArtifactContract,
+} from "./skills/story-architecture/scripts/check-coherence.mjs";
 import {
   parseArgs as parseRenderCanvasArgs,
+  buildPageUrl,
   selectSheetTimestamps,
   buildFfmpegArgs,
   renderContactSheetHtml,
@@ -772,4 +777,219 @@ test("render-canvas CLI help and encoding/sheet helpers enforce Short Film Mode 
   assert(html.includes("<canvas id=\"sheet\"></canvas>"));
   assert(html.includes("window.sheetDataUrl"));
   assert(!html.includes("drawtext"));
+});
+
+test("render-canvas parseArgs supports --capture fast, --sheets-only, --aspect presets, and --size override", () => {
+  const helpOut = execFileSync(
+    process.execPath,
+    ["production/kit/render-canvas.mjs", "--help"],
+    { encoding: "utf8" },
+  );
+  assert(helpOut.includes("fast"));
+  assert(helpOut.includes("--sheets-only"));
+  assert(helpOut.includes("--aspect"));
+
+  const fastVertical = parseRenderCanvasArgs([
+    "film.html",
+    "--capture",
+    "fast",
+    "--sheets-only",
+    "--aspect",
+    "9:16",
+    "--sheet",
+    "build/sheet-9x16.jpg",
+  ]);
+  assert.equal(fastVertical.capture, "fast");
+  assert.equal(fastVertical.sheetsOnly, true);
+  assert.equal(fastVertical.aspect, "9:16");
+  assert.equal(fastVertical.width, 1080);
+  assert.equal(fastVertical.height, 1920);
+
+  const square = parseRenderCanvasArgs([
+    "film.html",
+    "--aspect",
+    "1:1",
+    "--out",
+    "build/square.mp4",
+  ]);
+  assert.equal(square.aspect, "1:1");
+  assert.equal(square.width, 1080);
+  assert.equal(square.height, 1080);
+  assert.equal(square.sheetsOnly, false);
+
+  const sizeAfterAspect = parseRenderCanvasArgs([
+    "film.html",
+    "--aspect",
+    "9:16",
+    "--size",
+    "720x1280",
+  ]);
+  assert.equal(sizeAfterAspect.aspect, "9:16");
+  assert.equal(sizeAfterAspect.width, 720);
+  assert.equal(sizeAfterAspect.height, 1280);
+
+  const sizeBeforeAspect = parseRenderCanvasArgs([
+    "film.html",
+    "--size",
+    "720x1280",
+    "--aspect",
+    "9:16",
+  ]);
+  assert.equal(sizeBeforeAspect.aspect, "9:16");
+  assert.equal(sizeBeforeAspect.width, 720);
+  assert.equal(sizeBeforeAspect.height, 1280);
+
+  assert.throws(
+    () => parseRenderCanvasArgs(["film.html", "--aspect", "4:3"]),
+    /--aspect/,
+  );
+
+  const fastFf = buildFfmpegArgs({
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    crf: 20,
+    captureMode: "fast",
+    out: "build/fast.mp4",
+  });
+  const fastJoined = fastFf.join(" ");
+  assert(fastJoined.includes("-f image2pipe -vcodec mjpeg"));
+  assert(fastJoined.includes("-vf format=yuv420p"));
+
+  assert.equal(
+    buildPageUrl("http://127.0.0.1:4123", "dir/film.html", "9:16"),
+    "http://127.0.0.1:4123/film.html?aspect=9%3A16",
+  );
+  assert.equal(
+    buildPageUrl("http://127.0.0.1:4123", "dir/film.html?aspect=1:1&look=swiss", "9:16"),
+    "http://127.0.0.1:4123/film.html?aspect=1%3A1&look=swiss",
+  );
+});
+
+test("coreContract helpers verify locked facts, catch numeric drift, and lock sources[].limit caveats", () => {
+  const contractStory = {
+    title: "The 6:14 Cliff",
+    coreContract: {
+      version: 1,
+      storyId: "cliff-demo",
+      semanticColors: {
+        solar: { meaning: "Midday solar", dark: "#F59E0B", light: "#C86D05" },
+        cliff: { meaning: "Evening ramp deficit", dark: "#FB5642", light: "#C83226" },
+      },
+      lockedFacts: [
+        { id: "solar_proposal", value: 380, unit: "USD_M", display: "$380M", beatId: "b1" },
+        { id: "solar_drop", value: 78, unit: "percent", display: "78%", beatId: "b2" },
+        { id: "ramp_window", value: 48, unit: "minutes", display: "48 min", beatId: "b2" },
+      ],
+    },
+    sources: [
+      {
+        id: "s1",
+        locator: "Spring SCADA Audit",
+        evidence: "Solar falls 78% in 48 minutes.",
+        limit: "Measured across top 15 spring shoulder intervals; excludes winter cloudy peaks.",
+      },
+    ],
+    beats: [
+      {
+        id: "b1",
+        spoken: "The capital plan proposes $380M for more midday panels.",
+        sources: ["s1"],
+      },
+      {
+        id: "b2",
+        spoken: "At dusk solar drops 78% in 48 minutes.",
+        sources: ["s1"],
+      },
+    ],
+  };
+
+  const contract = extractCoreContract(contractStory);
+  assert.equal(contract.lockedFacts.length, 3);
+  assert.equal(contract.caveats.length, 1);
+  assert.equal(contract.caveats[0].sourceId, "s1");
+  assert.equal(contract.semanticColors.solar.light, "#C86D05");
+
+  // 1. Passing executive brief with all locked facts, caveat preserved, and matching light colors
+  const cleanBrief = `
+    <style>:root { --solar: #C86D05; --cliff: #C83226; }</style>
+    <article>
+      <h1>Reallocate the $380M solar expansion</h1>
+      <p>At dusk, solar output drops 78% over 48 minutes.</p>
+      <footer>Scope caveat: measured across the top 15 spring shoulder intervals and excludes winter cloudy peaks.</footer>
+    </article>
+  `;
+  const cleanRes = checkArtifactContract(contractStory, cleanBrief, {
+    artifactName: "exec-brief.html",
+    paletteMode: "light",
+    strict: true,
+  });
+  assert.equal(cleanRes.ok, true);
+  assert.equal(cleanRes.errorCount, 0);
+  assert.equal(cleanRes.warningCount, 0);
+  assert.equal(cleanRes.matchedFacts, 3);
+  assert.equal(cleanRes.matchedCaveats, 1);
+  assert.equal(cleanRes.matchedColors, 2);
+
+  // 2. Drifted locked fact ($380M -> $340M, 78% -> 62%) caught as contract-fact-drift errors
+  const driftedBrief = `
+    <p>Reallocate the $340M solar expansion. At dusk solar drops 62% in 48 minutes.</p>
+    <p>Caveat: top 15 spring shoulder intervals; excludes winter cloudy peaks.</p>
+  `;
+  const driftRes = checkArtifactContract(contractStory, driftedBrief, {
+    artifactName: "drifted-brief.md",
+  });
+  assert.equal(driftRes.ok, false);
+  const driftFindings = driftRes.findings.filter((f) => f.rule === "contract-fact-drift");
+  assert.equal(driftFindings.length, 2);
+
+  // 3. Dropped sources[].limit caveat flagged as warn in non-strict and error in strict mode
+  const noCaveatBrief = `
+    <p>Reallocate the $380M solar expansion. At dusk solar falls 78% in 48 minutes.</p>
+  `;
+  const warnRes = checkArtifactContract(contractStory, noCaveatBrief, {
+    artifactName: "no-caveat.md",
+    strict: false,
+  });
+  assert.equal(warnRes.ok, true);
+  assert.equal(warnRes.warningCount, 1);
+  assert(warnRes.findings.some((f) => f.rule === "contract-caveat-dropped" && f.severity === "warn"));
+
+  const strictRes = checkArtifactContract(contractStory, noCaveatBrief, {
+    artifactName: "no-caveat.md",
+    strict: true,
+  });
+  assert.equal(strictRes.ok, false);
+  assert.equal(strictRes.errorCount, 1);
+  assert(strictRes.findings.some((f) => f.rule === "contract-caveat-dropped" && f.severity === "error"));
+
+  // 4. Auto-extraction fallback when story.coreContract is omitted
+  const plainStory = {
+    title: "Queue audit",
+    sources: [
+      {
+        id: "q1",
+        locator: "Weekly queue log",
+        evidence: "22.3% reopened from KPI-7.",
+        limit: "Covers Tier 1 support tickets only.",
+      },
+    ],
+    beats: [
+      {
+        id: "b1",
+        spoken: "Last week 22.3% of tickets reopened under KPI-7.",
+        sources: ["q1"],
+      },
+    ],
+  };
+  const inferred = extractCoreContract(plainStory);
+  assert(inferred.lockedFacts.some((f) => f.unit === "percent" && f.value === 22.3));
+  assert(inferred.lockedFacts.some((f) => f.unit === "code" && f.value === "KPI-7"));
+  assert.equal(inferred.caveats.length, 1);
+  const inferredCheck = checkArtifactContract(
+    plainStory,
+    "Summary: 22.3% of tickets reopened under KPI-7. Scope: Tier 1 support tickets only.",
+    { strict: true },
+  );
+  assert.equal(inferredCheck.ok, true);
 });

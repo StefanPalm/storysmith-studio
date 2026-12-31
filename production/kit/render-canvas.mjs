@@ -6,10 +6,16 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+export const ASPECT_SIZES = {
+  "16:9": { width: 1920, height: 1080 },
+  "9:16": { width: 1080, height: 1920 },
+  "1:1": { width: 1080, height: 1080 },
+};
+
 export const HELP = `node production/kit/render-canvas.mjs <film.html> [options]
 
 Renders any self-contained HTML film exposing window.renderFrame(t) via Chrome
-at 1920x1080 (30 fps default), piping raw frames to ffmpeg (yuv420p, tv range,
+at 1920x1080 (30 fps default), piping frames to ffmpeg (yuv420p, tv range,
 CRF 20) and optionally compositing a 12-frame blind-critic contact sheet via
 HTML Canvas (no ffmpeg libfreetype/drawtext required).
 
@@ -17,16 +23,18 @@ Options:
   --out <file.mp4>          Output H.264 MP4 path (yuv420p, tv range, crf 20)
   --duration <seconds>      Film duration in seconds (default: window.FILM_DURATION)
   --fps <number>            Frame rate (default: 30)
-  --size <WxH>              Viewport and output size (default: 1920x1080)
+  --aspect <16:9|9:16|1:1>  Preset aspect ratio (sets default --size and ?aspect= param)
+  --size <WxH>              Viewport and output size (default: 1920x1080; overrides --aspect)
   --audio <file>            Optional audio file (WAV/M4A/MP3) muxed as stereo AAC
   --sheet <file.jpg|png>    Write a Canvas-composited blind-critic contact sheet
+  --sheets-only             Generate contact sheet / --frames-dir only (skip MP4 encode)
   --sheet-cols <n>          Columns in the contact sheet grid (default: 4)
   --frames <n|dir|t1,t2..>  Contact-sheet frame count (default: 12), output folder
                             for individual PNG stills, or comma-separated timestamps
   --frames-dir <dir>        Write sampled PNG frames to <dir>
   --crf <number>            H.264 CRF quality (default: 20)
   --preset <name>           x264 preset (default: medium)
-  --capture <mode>          auto | raw | screenshot (default: auto)
+  --capture <mode>          auto | fast | raw | screenshot (default: auto)
   --scale <number>          Device pixel ratio for capture (default: 1)
   --help, -h                Show this help`;
 
@@ -55,12 +63,14 @@ export function parseArgs(argv) {
     out: null,
     audio: null,
     sheet: null,
+    sheetsOnly: false,
     framesDir: null,
     sheetCount: 12,
     sheetCols: 4,
     explicitTimes: null,
     duration: null,
     fps: 30,
+    aspect: null,
     width: 1920,
     height: 1080,
     crf: 20,
@@ -68,6 +78,7 @@ export function parseArgs(argv) {
     capture: "auto",
     scale: 1,
   };
+  let sizeExplicit = false;
 
   const nextValue = (flag, i) => {
     const val = argv[i + 1];
@@ -87,6 +98,8 @@ export function parseArgs(argv) {
       opts.audio = nextValue(a, i++);
     } else if (a === "--sheet") {
       opts.sheet = nextValue(a, i++);
+    } else if (a === "--sheets-only") {
+      opts.sheetsOnly = true;
     } else if (a === "--sheet-cols") {
       opts.sheetCols = Number(nextValue(a, i++));
     } else if (a === "--frames-dir") {
@@ -104,6 +117,16 @@ export function parseArgs(argv) {
       opts.duration = Number(nextValue(a, i++));
     } else if (a === "--fps") {
       opts.fps = Number(nextValue(a, i++));
+    } else if (a === "--aspect") {
+      const raw = nextValue(a, i++);
+      if (!Object.prototype.hasOwnProperty.call(ASPECT_SIZES, raw)) {
+        throw Error("--aspect must be one of: 16:9, 9:16, 1:1");
+      }
+      opts.aspect = raw;
+      if (!sizeExplicit) {
+        opts.width = ASPECT_SIZES[raw].width;
+        opts.height = ASPECT_SIZES[raw].height;
+      }
     } else if (a === "--size") {
       const raw = nextValue(a, i++);
       const parts = raw.toLowerCase().split("x").map(Number);
@@ -112,6 +135,7 @@ export function parseArgs(argv) {
       }
       opts.width = Math.round(parts[0]);
       opts.height = Math.round(parts[1]);
+      sizeExplicit = true;
     } else if (a === "--crf") {
       opts.crf = Number(nextValue(a, i++));
     } else if (a === "--preset") {
@@ -149,14 +173,31 @@ export function parseArgs(argv) {
   if (!Number.isInteger(opts.sheetCols) || opts.sheetCols < 1) {
     throw Error("--sheet-cols must be a positive integer");
   }
-  if (!["auto", "raw", "screenshot"].includes(opts.capture)) {
-    throw Error("--capture must be one of: auto, raw, screenshot");
+  if (!["auto", "fast", "raw", "screenshot"].includes(opts.capture)) {
+    throw Error("--capture must be one of: auto, fast, raw, screenshot");
   }
   if (!Number.isFinite(opts.scale) || opts.scale <= 0) {
     throw Error("--scale must be a positive number");
   }
 
   return opts;
+}
+
+export function buildPageUrl(origin, htmlPath, aspect = null) {
+  const raw = String(htmlPath);
+  const qIndex = raw.indexOf("?");
+  const filePart = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
+  const existingQuery = qIndex >= 0 ? raw.slice(qIndex + 1) : "";
+  const url = new URL(`${origin}/${encodeURIComponent(path.basename(filePart))}`);
+  if (existingQuery) {
+    for (const [k, v] of new URLSearchParams(existingQuery)) {
+      url.searchParams.append(k, v);
+    }
+  }
+  if (aspect && !url.searchParams.has("aspect")) {
+    url.searchParams.set("aspect", aspect);
+  }
+  return url.toString();
 }
 
 export function formatTimestamp(seconds) {
@@ -203,7 +244,18 @@ export function buildFfmpegArgs({
   if (!out) throw Error("Output path (--out) is required for ffmpeg encoding");
   const args = ["-y", "-loglevel", "error"];
 
-  if (captureMode === "raw") {
+  if (captureMode === "fast") {
+    args.push(
+      "-f",
+      "image2pipe",
+      "-vcodec",
+      "mjpeg",
+      "-r",
+      String(fps),
+      "-i",
+      "-",
+    );
+  } else if (captureMode === "raw") {
     args.push(
       "-f",
       "rawvideo",
@@ -300,7 +352,7 @@ export function renderContactSheetHtml({
   const cfg = ${payload};
   const cols = Math.max(1, cfg.cols);
   const rows = Math.max(1, Math.ceil(cfg.tiles.length / cols));
-  const tileW = 640;
+  const tileW = cfg.height > cfg.width ? 360 : 640;
   const tileH = Math.round((tileW * cfg.height) / cfg.width);
   const gap = 16;
   const pad = 24;
@@ -454,6 +506,23 @@ function spawnFfmpeg(args) {
   const proc = spawn("ffmpeg", args, {
     stdio: ["pipe", "inherit", "inherit"],
   });
+  let stdinError = null;
+  const drainWaiters = [];
+
+  // Single reusable listeners avoid attaching a new error listener on every
+  // backpressure event (prevents MaxListenersExceededWarning on long encodes).
+  proc.stdin.on("drain", () => {
+    while (drainWaiters.length) {
+      drainWaiters.shift().resolve();
+    }
+  });
+  proc.stdin.on("error", (err) => {
+    stdinError = err;
+    while (drainWaiters.length) {
+      drainWaiters.shift().reject(err);
+    }
+  });
+
   const done = new Promise((resolve, reject) => {
     proc.on("error", reject);
     proc.on("close", (code) => {
@@ -463,10 +532,10 @@ function spawnFfmpeg(args) {
   });
   return {
     write(buf) {
+      if (stdinError) return Promise.reject(stdinError);
       if (proc.stdin.write(buf)) return Promise.resolve();
       return new Promise((resolve, reject) => {
-        proc.stdin.once("drain", resolve);
-        proc.stdin.once("error", reject);
+        drainWaiters.push({ resolve, reject });
       });
     },
     async end() {
@@ -479,14 +548,20 @@ function spawnFfmpeg(args) {
 export async function renderCanvas(rawOptions) {
   const opts = { ...rawOptions };
   if (!opts.html) throw Error("Missing HTML film path");
-  const htmlPath = path.resolve(opts.html);
+  const rawHtml = String(opts.html);
+  const qIdx = rawHtml.indexOf("?");
+  const htmlFile = qIdx >= 0 ? rawHtml.slice(0, qIdx) : rawHtml;
+  const htmlPath = path.resolve(htmlFile);
   if (!fs.existsSync(htmlPath)) throw Error(`HTML film not found: ${opts.html}`);
-  if (!opts.out && !opts.sheet && !opts.framesDir) {
+  const encodeMp4 = Boolean(opts.out && !opts.sheetsOnly);
+  if (!encodeMp4 && !opts.sheet && !opts.framesDir) {
     throw Error(
-      "Specify at least one output: --out <file.mp4>, --sheet <file.jpg>, or --frames <dir>",
+      opts.sheetsOnly
+        ? "--sheets-only requires --sheet <file.jpg|png> or --frames-dir <dir>"
+        : "Specify at least one output: --out <file.mp4>, --sheet <file.jpg>, or --frames <dir>",
     );
   }
-  if (opts.audio && !fs.existsSync(path.resolve(opts.audio))) {
+  if (encodeMp4 && opts.audio && !fs.existsSync(path.resolve(opts.audio))) {
     throw Error(`Audio file not found: ${opts.audio}`);
   }
 
@@ -536,23 +611,23 @@ export async function renderCanvas(rawOptions) {
       }
     });
 
-    const pageUrl = `${origin}/${encodeURIComponent(path.basename(htmlPath))}`;
+    const pageUrl = buildPageUrl(origin, rawHtml, opts.aspect);
     await page.goto(pageUrl, { waitUntil: "load", timeout: 120000 });
     await page.waitForFunction(() => window.ready !== false, null, {
       timeout: 120000,
     });
     await page.evaluate(() => document.fonts.ready);
 
-    const probe = await page.evaluate(() => {
+    const probe = await page.evaluate((needRawProbe) => {
       const hasRender = typeof window.renderFrame === "function";
       const dur = Number(
         window.FILM_DURATION ?? window.duration ?? window.DURATION,
       );
       const canvas = window.RENDER_CANVAS || document.querySelector("canvas");
+      let fastOk = false;
       let rawOk = false;
       if (canvas) {
         try {
-          const ctx = canvas.getContext("2d");
           const nonCanvasVisible = Array.from(document.body.children).some(
             (el) => {
               if (
@@ -570,17 +645,22 @@ export async function renderCanvas(rawOptions) {
               );
             },
           );
-          rawOk = Boolean(ctx) && !nonCanvasVisible;
+          fastOk = typeof canvas.toBlob === "function" && !nonCanvasVisible;
+          if (needRawProbe && !nonCanvasVisible) {
+            rawOk = Boolean(canvas.getContext("2d"));
+          }
         } catch {
+          fastOk = false;
           rawOk = false;
         }
       }
       return {
         hasRender,
         dur: Number.isFinite(dur) && dur > 0 ? dur : null,
+        fastOk,
         rawOk,
       };
-    });
+    }, opts.capture === "raw");
 
     if (!probe.hasRender) {
       throw Error("HTML film must expose window.renderFrame(t)");
@@ -598,14 +678,16 @@ export async function renderCanvas(rawOptions) {
 
     const captureMode =
       opts.capture === "auto"
-        ? probe.rawOk && opts.scale === 1
-          ? "raw"
-          : "screenshot"
+        ? probe.fastOk && opts.scale === 1
+          ? "fast"
+          : probe.rawOk && opts.scale === 1
+            ? "raw"
+            : "screenshot"
         : opts.capture;
     const totalFrames = Math.max(1, Math.round(duration * opts.fps));
     const started = Date.now();
 
-    if (opts.out) {
+    if (encodeMp4) {
       fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true });
       const ffArgs = buildFfmpegArgs({
         width: opts.width,
@@ -621,7 +703,62 @@ export async function renderCanvas(rawOptions) {
       const enc = spawnFfmpeg(ffArgs);
       frameSink = (buf) => enc.write(buf);
 
-      if (captureMode === "raw") {
+      if (captureMode === "fast") {
+        await page.evaluate(
+          ([w, h]) => {
+            const src = window.RENDER_CANVAS || document.querySelector("canvas");
+            if (!src || typeof src.toBlob !== "function") {
+              throw Error("--capture fast requires window.RENDER_CANVAS or a <canvas> element");
+            }
+            const useStage = src.width !== w || src.height !== h;
+            const stage = useStage
+              ? Object.assign(document.createElement("canvas"), {
+                  width: w,
+                  height: h,
+                })
+              : src;
+            const stageCtx = useStage ? stage.getContext("2d") : null;
+            const encodeBlob = () =>
+              new Promise((resolve, reject) => {
+                stage.toBlob(
+                  (blob) => (blob ? resolve(blob) : reject(Error("canvas.toBlob returned null"))),
+                  "image/jpeg",
+                  0.98,
+                );
+              });
+            window.__renderFastRange = async (startFrame, endFrame, fps, postUrl) => {
+              for (let n = startFrame; n < endFrame; n++) {
+                await window.renderFrame(n / fps);
+                if (useStage) {
+                  stageCtx.clearRect(0, 0, w, h);
+                  stageCtx.drawImage(src, 0, 0, w, h);
+                }
+                const blob = await encodeBlob();
+                const resp = await fetch(postUrl, {
+                  method: "POST",
+                  body: blob,
+                });
+                if (!resp.ok) throw Error(`Frame upload failed: ${resp.status}`);
+              }
+            };
+          },
+          [opts.width, opts.height],
+        );
+
+        const chunkSize = Math.max(1, Math.round(opts.fps * 5));
+        for (let start = 0; start < totalFrames; start += chunkSize) {
+          const end = Math.min(totalFrames, start + chunkSize);
+          await page.evaluate(
+            ([s, e, fps, u]) => window.__renderFastRange(s, e, fps, u),
+            [start, end, opts.fps, `${origin}/__frame`],
+          );
+          if (end < totalFrames) {
+            console.log(
+              `frame ${end}/${totalFrames} (${((Date.now() - started) / 1000).toFixed(1)}s)`,
+            );
+          }
+        }
+      } else if (captureMode === "raw") {
         await page.evaluate(
           ([w, h]) => {
             const src = window.RENDER_CANVAS || document.querySelector("canvas");
