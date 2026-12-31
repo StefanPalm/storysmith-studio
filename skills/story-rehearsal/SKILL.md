@@ -27,6 +27,12 @@ For local acoustic analysis of one or two saved rehearsal takes (WAV, MP4, WebM,
 
 `rehearsal/xray.py` measures physical acoustics only—pause-landing precision against `story.json`, beat-by-beat speaking-rate cadence, vocal energy span (dB), and octave-safe voiced F0 pitch contrast (semitones), even under blind alignment without transcript timestamps—and renders an offline Look-Kit HTML comparison report with one strength to keep and one concrete, timestamped experiment per take (no numeric grades and no claimed emotion detection).
 
+For local visual-attention, cognitive-load, and room-optics verification of rendered presentation or film frames alongside acoustic rehearsal (100% offline, zero cloud uploads), run:
+
+    npm run rehearsal:physics -- --manifest build/NAME/physics-manifest.json
+
+`rehearsal/eye-physics.py` uses progressive disclosure by default—staying quiet on pass and surfacing only tripped gates and targeted repairs when a beat fails first-800ms focal attention (`focalHitRank` / `focal_dominance_margin`), Dual-Channel Cognitive Load Index (`CLI > 60`), 15m bright-room projector glare (`projected WCAG < 2.2:1` or `< 22px` font), or Deuteranopia/Protanopia CVD separation (`ΔE < 18`). Pass `--atlas build/NAME/atlas.html` only when the speaker wants to visually inspect saliency, projector glare, and CVD side by side.
+
 ## Give feedback
 
 Lead with one specific strength the speaker should keep. Cite a short excerpt and its timestamp. Find the smallest useful change in a single moment. Tie it to the desired audience effect. Offer a concrete experiment and a small range to replay. Example: “At 0:09 the driver changes everything. Try leaving one breath before you ask for another vote.” If evidence is insufficient, say so and offer a practice prompt instead.

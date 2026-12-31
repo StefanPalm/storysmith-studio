@@ -6,6 +6,8 @@
     "test": "npm run test:stories && npm run test:demo",
     "test:stories": "node --test story.test.mjs",
     "doctor": "node scripts/storysmith-doctor.mjs",
+    "discover": "node intake/mine-corpus.mjs",
+    "discover:dossier": "node intake/render-dossier.mjs",
     "deliver:pptx": "node delivery/deliver-pptx.mjs",
     "deliver:audio": "node delivery/deliver-audio.mjs",
     "deliver:brief": "node delivery/deliver-brief.mjs",
