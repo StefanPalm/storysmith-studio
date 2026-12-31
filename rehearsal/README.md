@@ -10,3 +10,13 @@ Run [the preview build](../preview/README.md) or refresh an existing render with
 The player estimates quiet intervals from the microphone and compares scene durations. Background noise and leading or trailing silence can skew the results. The delivery suggestion comes from the story. For feedback on actual words, share a saved take with the story-rehearsal skill locally. Ask it to find a phrase worth keeping and one moment to try again. Review transcription errors before using wording in a draft.
 
 Run `npm run test:rehearsal` after packaging. The test uses a simulated microphone with a known quiet interval, never the real microphone. Test recordings remain in the ignored build directory.
+
+## Local Acoustic Rehearsal X-Ray
+
+To compare one or two saved rehearsal recordings (WAV, MP4, WebM, M4A, or MP3) locally against `story.json` with zero cloud uploads, run:
+
+```sh
+npm run rehearsal:xray -- --story projects/NAME/story.json --take1 build/NAME/take1.webm --take2 build/NAME/take2.webm --out build/NAME/rehearsal-xray.html
+```
+
+`rehearsal/xray.py` decodes audio locally via `ffmpeg`, aligns beats even without transcript timestamps, measures pause-landing precision, speaking cadence, vocal energy range (dB), and voiced F0 pitch contrast (semitones), and generates an offline HTML report with one concrete, non-graded coaching prompt per take. Pass `--json [path]` to emit machine-readable metrics.

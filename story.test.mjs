@@ -23,6 +23,12 @@ import {
   buildFfmpegArgs,
   renderContactSheetHtml,
 } from "./production/kit/render-canvas.mjs";
+import {
+  parseArgs as parseDeliverAudioArgs,
+  buildChapterMetadata,
+  buildShowNotes,
+  inferDefaultCues,
+} from "./delivery/deliver-audio.mjs";
 import { execFileSync } from "node:child_process";
 const read = (path) => fs.readFileSync(path, "utf8");
 const sample = () => JSON.parse(read("launch/calls/story.json"));
@@ -1723,5 +1729,158 @@ test("stage-3d.js projectToCanvas2D and clampCanvasAnchor accurately project 3D 
   assert.equal(matProj.x, 1440);
   assert.equal(matProj.y, 810);
 });
+
+test("deliver-audio.mjs parseArgs validates flags, looks, and .mp3/.m4a extensions", () => {
+  const defaults = parseDeliverAudioArgs([]);
+  assert.equal(defaults.source, "launch/calls/story.json");
+  assert.equal(defaults.out, null);
+  assert.equal(defaults.look, null);
+  assert.equal(defaults.help, false);
+
+  const custom = parseDeliverAudioArgs([
+    "projects/demo/story.json",
+    "--out",
+    "build/demo/cut.m4a",
+    "--look",
+    "editorial",
+    "--cues",
+    "projects/demo/cues.json",
+    "--notes",
+    "build/demo/notes.md",
+    "--voice",
+    "bm_fable",
+  ]);
+  assert.equal(custom.source, "projects/demo/story.json");
+  assert.equal(custom.out, "build/demo/cut.m4a");
+  assert.equal(custom.look, "editorial");
+  assert.equal(custom.cues, "projects/demo/cues.json");
+  assert.equal(custom.notes, "build/demo/notes.md");
+  assert.equal(custom.voice, "bm_fable");
+
+  assert.equal(parseDeliverAudioArgs(["--help"]).help, true);
+  assert.throws(() => parseDeliverAudioArgs(["--look", "neon"]), /Invalid --look/);
+  assert.throws(
+    () => parseDeliverAudioArgs(["--out", "build/demo/cut.ogg"]),
+    /Unsupported output extension/,
+  );
+  assert.throws(() => parseDeliverAudioArgs(["--unknown-flag"]), /Unknown option/);
+});
+
+test("deliver-audio.mjs inferDefaultCues, buildChapterMetadata, and buildShowNotes handle multi-voice stories and caveats", () => {
+  const multiStory = {
+    version: 1,
+    approved: false,
+    title: "Quiet Green Light; Line=4",
+    audience: "Plant reliability leads",
+    before: "Green dashboards mean healthy lines.",
+    after: "Verify dead-sensor heartbeats, not just spike alarms.",
+    resistance: "Spikes already trigger alerts.",
+    success: "Freeze-alert check added.",
+    reason: "Stuck gauges stay green.",
+    targetSeconds: 45,
+    look: "swiss",
+    sources: [
+      {
+        id: "log1",
+        locator: "telemetry-2026-04.csv",
+        evidence: "Float gauge held 41.2 psi for 11 days without variance.",
+        limit: "Single boiler line sample; does not measure fleet-wide prevalence.",
+      },
+    ],
+    open: ["Confirm sensor firmware revision across Plant B."],
+    beats: [
+      {
+        id: "opening",
+        chapter: "Green Board",
+        cue: "Steady telemetry",
+        spoken: "For eleven days the control wall glowed green. Nobody questioned it.",
+        speaker: "narrator",
+        voice: "bm_fable",
+        pause: 0.7,
+      },
+      {
+        id: "tension",
+        chapter: "Flatline",
+        cue: "Zero variance",
+        spoken: "The pressure trace never moved a tenth of a bar.",
+        speaker: "ops",
+        voice: "bf_emma",
+        pause: 1.8,
+      },
+      {
+        id: "turn",
+        chapter: "The Reveal; #1",
+        cue: "Jammed float",
+        spoken: "The mechanic tapped the gauge. It was frozen.",
+        speaker: "mechanic",
+        voice: "am_onyx",
+        pause: 1.4,
+      },
+      {
+        id: "evidence",
+        chapter: "Audit Trail",
+        cue: "Check variance",
+        spoken: "Four hundred alerts watched for spikes. Zero watched for stillness.",
+        speaker: "narrator",
+        voice: "bm_fable",
+        pause: 0.8,
+      },
+      {
+        id: "close",
+        chapter: "New Rule",
+        cue: "Hear silence",
+        spoken: "A healthy line breathes. Alert when it stops.",
+        speaker: "narrator",
+        voice: "bm_fable",
+        pause: 2.0,
+      },
+    ],
+  };
+
+  const timing = [
+    { id: "opening", start: 0.0, seconds: 6.5, speaker: "narrator", voice: "bm_fable", sentences: [{ text: "For eleven days the control wall glowed green.", start: 0.35, end: 3.1, duration: 2.75, voice: "bm_fable" }, { text: "Nobody questioned it.", start: 3.5, end: 5.2, duration: 1.7, voice: "bm_fable" }] },
+    { id: "tension", start: 6.5, seconds: 6.8, speaker: "ops", voice: "bf_emma", sentences: [{ text: "The pressure trace never moved a tenth of a bar.", start: 6.85, end: 10.6, duration: 3.75, voice: "bf_emma" }] },
+    { id: "turn", start: 13.3, seconds: 6.4, speaker: "mechanic", voice: "am_onyx", sentences: [{ text: "The mechanic tapped the gauge.", start: 13.65, end: 15.8, duration: 2.15, voice: "am_onyx" }, { text: "It was frozen.", start: 16.2, end: 17.5, duration: 1.3, voice: "am_onyx" }] },
+    { id: "evidence", start: 19.7, seconds: 6.2, speaker: "narrator", voice: "bm_fable", sentences: [{ text: "Four hundred alerts watched for spikes.", start: 20.05, end: 22.4, duration: 2.35, voice: "bm_fable" }, { text: "Zero watched for stillness.", start: 22.8, end: 24.9, duration: 2.1, voice: "bm_fable" }] },
+    { id: "close", start: 25.9, seconds: 6.6, speaker: "narrator", voice: "bm_fable", sentences: [{ text: "A healthy line breathes.", start: 26.25, end: 28.0, duration: 1.75, voice: "bm_fable" }, { text: "Alert when it stops.", start: 28.4, end: 30.1, duration: 1.7, voice: "bm_fable" }] },
+  ];
+
+  // 1. Auto-inferred cues
+  const cues = inferDefaultCues(multiStory, timing);
+  assert.equal(cues.theme, "swiss");
+  assert.equal(cues.hushBefore.beat, "turn");
+  assert.equal(cues.hushBefore.leadSec, 1.8);
+  assert.equal(cues.turnMoment.beat, "turn");
+  assert.equal(cues.turnMoment.accentSentenceIndex, 1);
+  assert.deepEqual(cues.speakerShifts, ["tension", "turn", "evidence"]);
+  assert.equal(cues.evidencePulse.beat, "evidence");
+  assert.equal(cues.resolveChord.beat, "close");
+
+  // Also test pause-driven turn inference on a story with no beat named "turn" (Three calls)
+  const callsCues = inferDefaultCues(sample(), null, { look: "studio" });
+  assert.equal(callsCues.theme, "studio");
+  assert.equal(callsCues.hushBefore.beat, "call2");
+  assert.equal(callsCues.resolveChord.beat, "call3");
+
+  // 2. FFMETADATA1 chapter generation with proper escaping and monotonic ms boundaries
+  const ffmeta = buildChapterMetadata(multiStory, timing, { look: "swiss" });
+  assert(ffmeta.startsWith(";FFMETADATA1\n"));
+  assert(ffmeta.includes("title=Quiet Green Light\\; Line\\=4"));
+  assert(ffmeta.includes("title=The Reveal\\; \\#1"));
+  const chapterCount = (ffmeta.match(/\[CHAPTER\]/g) || []).length;
+  assert.equal(chapterCount, 5);
+  assert(ffmeta.includes("TIMEBASE=1/1000\nSTART=13300\nEND=19700\ntitle=The Reveal\\; \\#1"));
+
+  // 3. Companion show notes include timestamps, voice cast, transcript, and sources[].limit caveats
+  const notes = buildShowNotes(multiStory, timing, { look: "swiss", audioFile: "build/line4/line4.mp3" });
+  assert(notes.includes("# Quiet Green Light; Line=4 — Show Notes & Transcript"));
+  assert(notes.includes("`line4.mp3`"));
+  assert(notes.includes("`bm_fable`") && notes.includes("`bf_emma`") && notes.includes("`am_onyx`"));
+  assert(notes.includes("`00:13` **The Reveal; #1**"));
+  assert(notes.includes("### [00:13] The Reveal; #1 *(mechanic)*"));
+  assert(notes.includes("Single boiler line sample; does not measure fleet-wide prevalence."));
+  assert(notes.includes("Confirm sensor firmware revision across Plant B."));
+});
+
 
 
