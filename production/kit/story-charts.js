@@ -1,6 +1,6 @@
 // StorySmith Cinematic Data Choreography Engine — reusable offline-first Canvas2D primitives
-// consuming StorySmith Look Kit tokens (production/kit/look-kit.js) across all 4 looks:
-// obsidian, editorial, swiss, studio.
+// consuming StorySmith Look Kit tokens (production/kit/look-kit.js) and custom forged themes
+// (production/kit/theme-forge.mjs) cleanly via 100% token-driven styling.
 // Served automatically at /kit/story-charts.js by production/kit/draw.mjs and render-canvas.mjs.
 //
 // Enforces:
@@ -103,44 +103,104 @@ export function parseCSV(csvText) {
 // 2. Look Kit Token Resolution & Typography Guard
 // ---------------------------------------------------------------------------
 
-export function resolveLook(look) {
+function hashString(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 701;
+}
+
+function hexLuminance(color) {
+  if (typeof color !== "string" || !color.startsWith("#")) return null;
+  let hex = color.slice(1).trim();
+  if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+  if (hex.length !== 6) return null;
+  const ch = [0, 2, 4].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function contrastInkOn(fillColor, look) {
+  const lum = hexLuminance(fillColor);
+  if (lum === null) return look.accentInk || "#FFFFFF";
+  return lum > 0.28 ? (look.isDark ? look.bg : look.ink) : "#FFFFFF";
+}
+
+export function resolveLook(rawLook) {
+  const look = rawLook && typeof rawLook === "object" && rawLook.lookKit ? rawLook.lookKit : rawLook;
   if (!look || typeof look !== "object" || !look.bg || !look.ink) {
     throw new Error(
-      "resolveLook expects a Look Kit token object from production/kit/look-kit.js (getLook(id)).",
+      "resolveLook expects a Look Kit token object from production/kit/look-kit.js or production/kit/theme-forge.mjs.",
     );
   }
   const radius = parseFloat(look.radius) || 0;
   const radiusSm = parseFloat(look.radiusSm) || 0;
   const ruleWeight = parseFloat(look.ruleWeight) || 1;
   const datumWeight = parseFloat(look.datumWeight) || 2.5;
-  const isDark = look.mode === "dark";
+  const isDark = look.mode === "dark" || look.surface === "dark";
+
+  const inkMuted = look.inkMuted || look.ink;
+  const accent = look.accent || look.ink;
+  const accent2 = look.accent2 || look.secondary || accent;
+  const danger = look.danger || accent2;
+  const ok = look.ok || look.good || accent;
+  const warn = look.warn || accent2;
+  const line = look.line || look.border || withAlpha(look.ink, isDark ? 0.14 : 0.14);
+  const lineStrong = look.lineStrong || look.borderSolid || withAlpha(look.ink, isDark ? 0.30 : 0.36);
+  const surface = look.surface || look.surfaceSolid || look.bg;
+  const surfaceStrong = look.surfaceStrong || look.surfaceElevated || surface;
+  const kickerShape = look.kickerShape || (radius === 0 ? "square" : "circle");
+  const frameAccent =
+    look.frameAccent || (radius === 0 ? "bar" : look.tone === "editorial" ? "rule" : "none");
 
   return {
     ...look,
+    mode: isDark ? "dark" : "light",
     isDark,
+    bgTop: look.bgTop || look.bg,
+    bgBottom: look.bgBottom || look.bg,
+    accent,
+    accent2,
+    secondary: look.secondary || accent2,
+    ok,
+    good: look.good || ok,
+    warn,
+    danger,
+    inkMuted,
+    line,
+    lineStrong,
+    surface,
+    surfaceStrong,
+    kickerShape,
+    frameAccent,
     radiusPx: radius,
     radiusSmPx: radiusSm,
     rulePx: ruleWeight,
     datumPx: datumWeight,
-    // Cross-Frame Semantic Color Lock with light-mode 1/3-scale contrast guard
+    // 100% token-driven Cross-Frame Semantic Color Lock (zero preset-ID or ad-hoc overrides)
     sem: {
-      incident: look.danger,
-      incidentSoft: look.dangerSoft,
-      verified: look.ok,
-      verifiedSoft: look.okSoft,
-      focus: look.accent,
-      focusSoft: look.accentSoft,
-      warn: isDark ? look.warn : "#B45309",
-      warnText: isDark ? look.warn : "#92400E",
-      warnSoft: look.warnSoft,
-      metaInk: isDark ? "#B4C2D6" : "#374151",
-      peerBar: isDark ? "rgba(182, 196, 218, 0.28)" : "rgba(30, 27, 24, 0.16)",
-      peerStroke: isDark ? "rgba(186, 200, 222, 0.52)" : "rgba(30, 27, 24, 0.44)",
-      peerDot: isDark ? "rgba(186, 200, 222, 0.40)" : "rgba(30, 27, 24, 0.28)",
-      axisRule: look.lineStrong,
-      hairline: look.line,
-      panelFill: look.surface,
-      panelStrong: look.surfaceStrong,
+      incident: danger,
+      incidentSoft: look.dangerSoft || withAlpha(danger, isDark ? 0.14 : 0.11),
+      verified: ok,
+      verifiedSoft: look.okSoft || withAlpha(ok, isDark ? 0.14 : 0.11),
+      focus: accent,
+      focusSoft: look.accentSoft || withAlpha(accent, isDark ? 0.16 : 0.12),
+      accent2,
+      warn,
+      warnText: look.warnText || warn,
+      warnSoft: look.warnSoft || withAlpha(warn, isDark ? 0.14 : 0.12),
+      metaInk: look.metaInk || inkMuted,
+      peerBar: look.peerBar || withAlpha(inkMuted, isDark ? 0.28 : 0.18),
+      peerStroke: look.peerStroke || withAlpha(inkMuted, isDark ? 0.52 : 0.44),
+      peerDot: look.peerDot || withAlpha(inkMuted, isDark ? 0.40 : 0.28),
+      axisRule: lineStrong,
+      hairline: line,
+      panelFill: surface,
+      panelStrong: surfaceStrong,
     },
   };
 }
@@ -229,7 +289,7 @@ function getGrainPattern(ctx, look) {
   const tctx = tile.getContext("2d");
   const img = tctx.createImageData(size, size);
   const rand = mulberry32(
-    look.id === "obsidian" ? 701 : look.id === "editorial" ? 702 : look.id === "swiss" ? 703 : 704,
+    Number.isFinite(look.grainSeed) ? look.grainSeed : hashString(String(look.id || look.bg)),
   );
   const alphaMax = Math.round(clamp(look.grainOpacity * 255 * 1.35, 0, 48));
   const isDark = look.mode === "dark";
@@ -256,7 +316,7 @@ const backdropCache = new Map();
 
 export function drawStageBackdrop(ctx, rawLook, width = W, height = H) {
   const look = resolveLook(rawLook);
-  const cacheKey = `${look.id}:${width}x${height}`;
+  const cacheKey = `${look.id}:${look.bg}:${look.bgTop}:${look.bgBottom}:${look.accent}:${look.accent2}:${look.showGrid ? 1 : 0}:${look.frameAccent}:${width}x${height}`;
   if (typeof document !== "undefined" && backdropCache.has(cacheKey)) {
     ctx.drawImage(backdropCache.get(cacheKey), 0, 0);
     return look;
@@ -274,108 +334,48 @@ export function drawStageBackdrop(ctx, rawLook, width = W, height = H) {
   targetCtx.save();
 
   const bg = targetCtx.createLinearGradient(0, 0, 0, height);
-  if (look.id === "obsidian") {
-    bg.addColorStop(0, "#0B0E16");
-    bg.addColorStop(1, "#07090E");
-  } else if (look.id === "editorial") {
-    bg.addColorStop(0, "#F6F1E9");
-    bg.addColorStop(1, "#EFE8DC");
-  } else if (look.id === "swiss") {
-    bg.addColorStop(0, "#F9F9F6");
-    bg.addColorStop(1, "#F3F3EE");
-  } else {
-    bg.addColorStop(0, "#FCF9F4");
-    bg.addColorStop(1, "#F5EFE5");
-  }
+  bg.addColorStop(0, look.bgTop);
+  bg.addColorStop(1, look.bgBottom);
   targetCtx.fillStyle = bg;
   targetCtx.fillRect(0, 0, width, height);
 
-  if (look.id === "obsidian") {
-    const g1 = targetCtx.createRadialGradient(
-      width * 0.16,
-      height * 0.12,
-      0,
-      width * 0.16,
-      height * 0.12,
-      width * 0.65,
-    );
-    g1.addColorStop(0, "rgba(56, 189, 248, 0.13)");
-    g1.addColorStop(1, "rgba(56, 189, 248, 0)");
-    targetCtx.fillStyle = g1;
-    targetCtx.fillRect(0, 0, width, height);
+  const glows = Array.isArray(look.bgGlows)
+    ? look.bgGlows
+    : look.bgGlows === false
+      ? []
+      : [
+          {
+            x: 0.16,
+            y: 0.12,
+            r: 0.65,
+            color: look.bgAccent || withAlpha(look.accent, look.isDark ? 0.14 : 0.08),
+          },
+          {
+            x: 0.86,
+            y: 0.88,
+            r: 0.52,
+            color: look.bgAccent2 || withAlpha(look.accent2, look.isDark ? 0.11 : 0.08),
+          },
+        ];
 
-    const g2 = targetCtx.createRadialGradient(
-      width * 0.86,
-      height * 0.88,
-      0,
-      width * 0.86,
-      height * 0.88,
-      width * 0.52,
-    );
-    g2.addColorStop(0, "rgba(99, 102, 241, 0.11)");
-    g2.addColorStop(1, "rgba(99, 102, 241, 0)");
-    targetCtx.fillStyle = g2;
-    targetCtx.fillRect(0, 0, width, height);
-  } else if (look.id === "editorial") {
-    const g1 = targetCtx.createRadialGradient(
-      width * 0.84,
-      height * 0.12,
-      0,
-      width * 0.84,
-      height * 0.12,
-      width * 0.62,
-    );
-    g1.addColorStop(0, "rgba(200, 66, 40, 0.06)");
-    g1.addColorStop(1, "rgba(200, 66, 40, 0)");
-    targetCtx.fillStyle = g1;
-    targetCtx.fillRect(0, 0, width, height);
-
-    const g2 = targetCtx.createRadialGradient(
-      width * 0.12,
-      height * 0.9,
-      0,
-      width * 0.12,
-      height * 0.9,
-      width * 0.58,
-    );
-    g2.addColorStop(0, "rgba(161, 140, 108, 0.12)");
-    g2.addColorStop(1, "rgba(161, 140, 108, 0)");
-    targetCtx.fillStyle = g2;
-    targetCtx.fillRect(0, 0, width, height);
-  } else if (look.id === "studio") {
-    const g1 = targetCtx.createRadialGradient(
-      width * 0.14,
-      height * 0.08,
-      0,
-      width * 0.14,
-      height * 0.08,
-      width * 0.66,
-    );
-    g1.addColorStop(0, "rgba(235, 198, 146, 0.28)");
-    g1.addColorStop(1, "rgba(235, 198, 146, 0)");
-    targetCtx.fillStyle = g1;
-    targetCtx.fillRect(0, 0, width, height);
-
-    const g2 = targetCtx.createRadialGradient(
-      width * 0.88,
-      height * 0.92,
-      0,
-      width * 0.88,
-      height * 0.92,
-      width * 0.52,
-    );
-    g2.addColorStop(0, "rgba(15, 118, 110, 0.08)");
-    g2.addColorStop(1, "rgba(15, 118, 110, 0)");
-    targetCtx.fillStyle = g2;
+  for (const glow of glows) {
+    if (!glow || !glow.color) continue;
+    const gx = width * (glow.x ?? 0.16);
+    const gy = height * (glow.y ?? 0.12);
+    const gr = width * (glow.r ?? 0.62);
+    const grad = targetCtx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+    grad.addColorStop(0, glow.color);
+    grad.addColorStop(1, withAlpha(glow.color, 0));
+    targetCtx.fillStyle = grad;
     targetCtx.fillRect(0, 0, width, height);
   }
 
-  // Architectural 12-column grid for obsidian and swiss
+  // Architectural 12-column grid when enabled by look tokens
   if (look.showGrid) {
     const cols = 12;
     const usable = width - MARGIN_X * 2;
     const step = usable / cols;
-    targetCtx.strokeStyle = look.gridColor;
+    targetCtx.strokeStyle = look.gridColor || look.sem.hairline;
     targetCtx.lineWidth = 1;
     targetCtx.beginPath();
     for (let i = 0; i <= cols; i++) {
@@ -390,11 +390,11 @@ export function drawStageBackdrop(ctx, rawLook, width = W, height = H) {
     targetCtx.stroke();
   }
 
-  // Look-specific architectural frame accent (zero slide chrome)
-  if (look.id === "swiss") {
+  // Token-driven architectural frame accent (zero slide chrome)
+  if (look.frameAccent === "bar") {
     targetCtx.fillStyle = look.lineStrong;
     targetCtx.fillRect(MARGIN_X, MARGIN_Y - 26, width - MARGIN_X * 2, 4);
-  } else if (look.id === "editorial") {
+  } else if (look.frameAccent === "rule") {
     targetCtx.strokeStyle = look.line;
     targetCtx.lineWidth = 1;
     targetCtx.beginPath();
@@ -450,7 +450,7 @@ export function drawEditorialHeader(
 
   const dotSize = 10;
   ctx.fillStyle = dotColor;
-  if (look.id === "swiss") {
+  if (look.kickerShape === "square") {
     ctx.fillRect(x, y + 6, dotSize, dotSize);
   } else {
     ctx.beginPath();
@@ -1243,7 +1243,7 @@ export function zoomOutlier(ctx, rawLook, data, opts = {}) {
     x: badgeX,
     y: badgeY,
     bg: look.sem.incident,
-    fg: look.accentInk === "#04131E" ? "#090B10" : "#FFFFFF",
+    fg: contrastInkOn(look.sem.incident, look),
     align: "center",
     fontSize: 26,
   });
@@ -1279,7 +1279,7 @@ export function zoomOutlier(ctx, rawLook, data, opts = {}) {
 
     if (dissectT > 0.45) {
       ctx.font = fontSpec(look, "mono", 26, 700);
-      ctx.fillStyle = look.accentInk === "#04131E" ? "#090B10" : "#FFFFFF";
+      ctx.fillStyle = contrastInkOn(look.sem.incident, look);
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(`${lockPct}% RETRY LOCK WAIT`, dx + dbDrawW + 28, by + bh / 2 + 1);
