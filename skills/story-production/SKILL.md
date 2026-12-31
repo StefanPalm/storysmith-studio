@@ -44,7 +44,9 @@ When a GPU job is appropriate, use a unique session, send only necessary trusted
 
 Use the speaker's chosen voice. For external narration send only authorized spoken text and voice direction. Keep takes by beat. In Short Film Mode, synthesize narration first to produce `timing.json`, then re-time shots, reveals and sound cues to actual speech after any narration change.
 
-Build room tone, contact sounds and music in code with production/kit/foley.py. A touch is heard when it is seen. Duck music and atmosphere cleanly under speech, drop into deliberate silence before the central reveal and let the sound carry the pauses and closing breath.
+`preview/voice.py` supports optional multi-voice casting (`story.cast`, per-beat or per-segment `voice` and `speed` overrides, `--list-voices` to inspect local `voices-v1.0.bin` offline) and automatic `-18.5 dBFS` active-RMS level matching across voices so contrasting registers sit naturally together.
+
+Build room tone, contact sounds and music in code with `production/kit/foley.py`, or compile a broadcast-clean `-16.0 LUFS` voice-ducked stereo master directly from `timing.json` with `production/kit/score-presets.py` across the 4 Look-Kit-matched sonic themes (`obsidian`, `editorial`, `swiss`, `studio`) using either a compact `cues.json` or auto-inferred cues from `story.json`. A touch is heard when it is seen. Duck music and atmosphere cleanly under speech, drop into deliberate silence (`hush()`) before the central reveal and let the sound carry the pauses and closing breath.
 
 ## Let fresh critics see it
 
@@ -64,3 +66,5 @@ Critics see still frames. Never say that they, or you, watched the motion or hea
 Inspect the exported audio, cut points, text, compression, pixel format and ending. Document missing checks and distinguish stills with editorial moves from character animation. For Short Film Mode, deliver the mastered 1080p film, its 12-frame critic contact sheet and editable source assets, with any remaining limitations.
 
 For Live Presentation Mode, choose speaker-paced image changes a human presenter can comfortably cue. Keep the words and pauses in `rehearse.md` and Presenter View speaker notes. Preserve editable `.pptx` and meeting details. Read delivery/README.md for the offline player and slide plan. Check the first cue, reveal, closing callback and any revised notes in the export. Offer rehearsal voice or any narrated film separately. Never silently replace the approved narration.
+
+For an **Audio-Only Story Cut** (zero-Chrome podcast/briefing deliverable), run `npm run deliver:audio -- projects/NAME/story.json --out build/NAME/NAME.mp3 --look obsidian` (or `.m4a`). This orchestrates `preview/voice.py` → `production/kit/score-presets.py` (`-16.0 LUFS`) → `ffmpeg` with embedded `FFMETADATA1` chapter markers and a companion show-notes & transcript Markdown file preserving every `sources[].limit` caveat.

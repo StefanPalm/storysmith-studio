@@ -21,6 +21,12 @@ If a transcript is missing, run the bundled script from this skill directory wit
 
 Default English model location is ~/.cache/hyperframes/whisper/models/ggml-small.en.bin. For another language set WHISPER_MODEL to a compatible local multilingual model and STORY_LANGUAGE to its language code. If unavailable, use supplied text, accessible media or timings and state which evidence was missing. Do not silently upload. Check names, numbers and pivotal phrases against the audio when possible. Whisper segment times are approximate. Listen before claiming something about pace, inflection or silence. Avoid attributing an intention or an audience reaction to an acoustic signal.
 
+For local acoustic analysis of one or two saved rehearsal takes (WAV, MP4, WebM, M4A, or MP3) without cloud uploads, run:
+
+    npm run rehearsal:xray -- --story projects/NAME/story.json --take1 build/NAME/take1.webm --take2 build/NAME/take2.webm --out build/NAME/xray.html
+
+`rehearsal/xray.py` measures physical acoustics only—pause-landing precision against `story.json`, beat-by-beat speaking-rate cadence, vocal energy span (dB), and octave-safe voiced F0 pitch contrast (semitones), even under blind alignment without transcript timestamps—and renders an offline Look-Kit HTML comparison report with one strength to keep and one concrete, timestamped experiment per take (no numeric grades and no claimed emotion detection).
+
 ## Give feedback
 
 Lead with one specific strength the speaker should keep. Cite a short excerpt and its timestamp. Find the smallest useful change in a single moment. Tie it to the desired audience effect. Offer a concrete experiment and a small range to replay. Example: “At 0:09 the driver changes everything. Try leaving one breath before you ask for another vote.” If evidence is insufficient, say so and offer a practice prompt instead.

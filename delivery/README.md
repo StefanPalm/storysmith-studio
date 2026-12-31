@@ -15,3 +15,13 @@ npm run deliver:pptx -- projects/NAME/story.json
 ```
 
 This validates the story, captures settled 1920×1080 keyframes in Chrome, applies a matching StorySmith look (`--look obsidian|editorial|swiss|studio`), and writes `build/NAME/NAME.pptx` with an editable cover, full Presenter View speaker notes (script, delivery timing, sources, and alternative lines), and a closing Questions & Backup Sources slide. Pass `--pure-bleed` to omit beat chrome, `--no-appendix` to skip the closing slide, `--jpeg` for smaller email-sized decks, or `--at b1=6.5` to pin a specific frame timestamp.
+
+## Broadcast audio-only story cut
+
+To deliver a standalone, zero-Chrome stereo audio cut (`.mp3` or `.m4a`) straight from `story.json`, run:
+
+```sh
+npm run deliver:audio -- projects/NAME/story.json --out build/NAME/NAME.mp3 --look obsidian
+```
+
+This validates the story, synthesizes RMS-matched narration (`-18.5 dBFS`, including optional multi-voice casting via `preview/voice.py`), compiles a look-matched `-16.0 LUFS` voice-ducked stereo score (`production/kit/score-presets.py` with `obsidian`, `editorial`, `swiss`, or `studio`, auto-inferring cues if `--cues` is omitted), encodes 192 kbps stereo `.mp3` or `.m4a` via `ffmpeg` with embedded `FFMETADATA1` chapter markers, and writes a companion show-notes & transcript Markdown file (`--notes`) including chapter timestamps and `sources[].limit` caveats.
