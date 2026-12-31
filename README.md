@@ -47,7 +47,7 @@ git clone https://github.com/SwePalm/storysmith.git
 cd storysmith
 ```
 
-Open this folder in your agent and say “Use StorySmith to coach me.” If skill discovery is unavailable, ask it to read [AGENTS.md](AGENTS.md) directly. The four [Agent Skills](skills) are linked under both .agents/skills and .claude/skills. For a separate install, copy the four actual folders together. The checkout contains the optional media tools.
+Open this folder in your agent and say “Use StorySmith to coach me.” If skill discovery is unavailable, ask it to read [AGENTS.md](AGENTS.md) directly. The five [Agent Skills](skills) (`storysmith`, `story-architecture`, `story-rehearsal`, `story-production`, and opt-in `story-redteam`) are linked under both .agents/skills and .claude/skills. For a separate install, copy the five actual folders together. The checkout contains the optional media tools.
 
 | I want to… | What I need |
 | --- | --- |
@@ -57,6 +57,8 @@ Open this folder in your agent and say “Use StorySmith to coach me.” If skil
 | Watch the offline example | The [film and rehearsal](demo/Three-calls.html) or the [playback](demo/Three-calls-playback.html) in Chrome |
 | Watch my own story and change its words | A workspace agent and the [preview setup](preview/README.md) |
 | Make an animated film | A workspace agent and [the film kit](production/kit/README.md) |
+| Transmute one story across rooms | Run `npm run transmute` ([delivery guide](delivery/README.md)) for Brief HTML, PPTX, 16:9/9:16 Film, Scrollytelling Essay, and Audio-Only Cut |
+| Stress-test a draft & build a Q&A Battle Card | Opt in to `story-redteam` or run `npm run redteam` ([field guide](field/README.md)) |
 | Try a PowerPoint export | Choose Deliver in the interactive story above |
 
 The generated media in a developer’s build folder is absent from a fresh clone. Custom rendering and production need additional local tools. Keep working drafts in projects/ and generated files in build/. Both are ignored by Git. Check what is embedded before sharing any exported file.

@@ -23,4 +23,8 @@ Match the script and visual plan to the delivery mode—infer it from the room a
 
 For file deliverables read references/format.md. Write story.json into a fresh user project directory. Run the included Node script against it to validate and produce a rehearsal copy. Add alternative lines to the beats where a choice matters. Read the output and check the actual argument, sources, timing and ending yourself. A passing script only confirms structure. For critique without file creation, apply the same reasoning in prose.
 
+When one canonical `story.json` must serve multiple rooms (Executive Brief, Team Deck, Short Film 16:9/9:16, Scrollytelling Essay, or Audio-Only Cut), keep one locked spine (`coreContract` locked facts plus every `sources[].limit` caveat) and route transmutation through `npm run transmute` (`delivery/README.md`) with `--verify` so `checkArtifactContract` catches numeric drift or dropped caveats across rooms.
+
+Keep adversarial room stress-testing (`../story-redteam/SKILL.md`) quiet during normal drafting. Only after a draft stabilizes may you offer a single opt-in line to stress-test it; when invited, apply Split-Channel Defense (speak one headline guardrail aloud, place gates/checklists on `beat.visual`, and offload secondary defenses to the `<= 45`-word Q&A Battle Card) without violating Spine Triage concept budgets.
+
 Before releasing a preview check the promises made by visual emphasis and spoken details. For listener feedback and revision trials use references/evaluation.md.
