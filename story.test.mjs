@@ -46,6 +46,18 @@ import {
   runSelfTest as runCinemaCutSelfTest,
 } from "./production/kit/cinema-cut.mjs";
 import {
+  scanCorpus,
+  formatLedgerMarkdown,
+  parseArgs as parseMineCorpusArgs,
+  runSelfTest as runMineCorpusSelfTest,
+} from "./intake/mine-corpus.mjs";
+import {
+  renderDossierHtml,
+  buildSelfTestDossierData,
+  parseArgs as parseRenderDossierArgs,
+  runSelfTest as runRenderDossierSelfTest,
+} from "./intake/render-dossier.mjs";
+import {
   parseArgs as parseDeliverAudioArgs,
   buildChapterMetadata,
   buildShowNotes,
@@ -3026,6 +3038,134 @@ test("check-coherence.mjs enforces preset-qa-drift, model-bounds-vs-sources, and
   const ksErrors = ksFindings.filter((f) => f.rule === "kill-switch-parity");
   assert(ksErrors.length >= 2, `Expected >=2 kill-switch-parity errors, got: ${JSON.stringify(ksFindings)}`);
 });
+
+test("intake/mine-corpus.mjs detects contradictions, CSV mismatches, orphan claims, caveats, drifts, and unseen domain corpora", () => {
+  assert.equal(parseMineCorpusArgs(["--help"]).help, true);
+  assert.equal(parseMineCorpusArgs(["--self-test"]).selfTest, true);
+  assert.throws(() => parseMineCorpusArgs(["--unknown-opt"]), /Unknown option/);
+
+  // Built-in deterministic two-corpus self-test (multi-file corpus + unseen clinic domain)
+  const selfTestLines = runMineCorpusSelfTest();
+  assert.equal(selfTestLines.length, 2);
+  assert(selfTestLines.every((line) => line.startsWith("PASS ")));
+
+  // Direct API test on a fresh temporary synthetic corpus (zero private data)
+  const tmpDir = fs.mkdtempSync(join(tmpdir(), "storysmith-discover-unit-"));
+  try {
+    fs.writeFileSync(
+      join(tmpDir, "01-telemetry-metrics.csv"),
+      [
+        "# Caveat: Sample n = 200 accounts during holiday promotion week caused seasonal skew.",
+        "segment,order_share_pct,q3_latency_ms,q4_latency_ms,latency_change_pct,v2_gmv_migrated_pct",
+        "cached_card,30,1000,560,-44.0,88",
+        "new_checkout,70,2000,1760,-12.0,55",
+        "all_orders_weighted,100,1700,1333,-21.6,64",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      join(tmpDir, "02-draft-memo.md"),
+      [
+        "# DRAFT Q2 Migration Update",
+        "Date: March 15, 2026",
+        "Checkout latency improved 44% faster across all customers.",
+        "The outage incident impact was only $190K.",
+        "Migration is 92% complete ahead of cutover.",
+        "This puts us 18 months ahead of competitors and unlocks $3.8M in guaranteed upsell.",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      join(tmpDir, "03-standup-notes.txt"),
+      [
+        "Date: March 14, 2026",
+        "Eng Lead: 44% faster was only cached cards; overall median latency improved 21.6%.",
+        "PM: Only 78% of merchant accounts are switched, representing 64% of checkout GMV.",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      join(tmpDir, "04-finance-reconciliation.md"),
+      [
+        "# FP&A Incident Reconciliation",
+        "Date: March 15, 2026",
+        "All-in P&L margin impact was $520K ($190K direct cart loss + $210K preliminary SLA credits + $120K overtime).",
+        "Limitation: $210K SLA credits are preliminary because 2 enterprise disputes remain unaudited.",
+        "Verified telemetry confirms 64% of checkout GMV is migrated to v2.",
+      ].join("\n"),
+    );
+
+    const ledger = scanCorpus(tmpDir);
+    assert.equal(ledger.summary.fileCount, 4);
+    assert(ledger.assertions.length > 0);
+    assert(ledger.assertions.every((a) => /^[^:]+:\d+$/.test(a.locator)), "Every assertion must have exact file:line locator");
+    assert(ledger.contradictions.length >= 3, `Expected >=3 contradictions, got ${ledger.contradictions.length}`);
+    assert(ledger.csvMismatches.length >= 1, `Expected >=1 CSV mismatch, got ${ledger.csvMismatches.length}`);
+    assert(ledger.orphanClaims.length >= 1, `Expected >=1 orphan claim, got ${ledger.orphanClaims.length}`);
+    assert(ledger.caveats.length >= 2, `Expected >=2 caveats, got ${ledger.caveats.length}`);
+    assert(ledger.definitionDrifts.length >= 1, `Expected >=1 definition/date drift, got ${ledger.definitionDrifts.length}`);
+
+    const md = formatLedgerMarkdown(ledger);
+    assert(md.includes("Cross-Document Contradictions"));
+    assert(md.includes("CSV Ground-Truth Mismatches"));
+    assert(md.includes("Unsupported Orphan Claims"));
+    assert(md.includes("Buried Caveats"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("intake/render-dossier.mjs emits zero-external-URL offline Discovery Dossier HTML in full and fallback modes", () => {
+  assert.equal(parseRenderDossierArgs(["--help"]).help, true);
+  assert.equal(parseRenderDossierArgs(["--self-test"]).selfTest, true);
+  assert.throws(() => parseRenderDossierArgs(["--look", "neon"]), /Invalid --look/);
+  assert.throws(() => parseRenderDossierArgs(["--bogus"]), /Unknown option/);
+
+  // Built-in self-test verifies both full (--angles) and ledger-only fallback modes
+  const stLines = runRenderDossierSelfTest();
+  assert.equal(stLines.length, 2);
+  assert(stLines.every((line) => line.startsWith("PASS ")));
+
+  // Explicit Look-Kit check & structural assertions across full and ledger-only modes
+  const { ledger, angles } = buildSelfTestDossierData();
+  const fullHtml = renderDossierHtml(ledger, angles, { look: "editorial" });
+  assert(fullHtml.startsWith("<!doctype html>"));
+  assert(!/https?:\/\//i.test(fullHtml), "Discovery Dossier must contain 0 external URLs");
+  assert(fullHtml.includes('data-look="editorial"'));
+  assert(fullHtml.includes("Contradiction Radar"));
+  assert(fullHtml.includes("01-draft.md:3"));
+  assert(fullHtml.includes("What This Angle Cuts"));
+  assert(fullHtml.includes("Three Surgical Socratic Questions"));
+
+  const fallbackHtml = renderDossierHtml(ledger, null, { look: "swiss" });
+  assert(fallbackHtml.startsWith("<!doctype html>"));
+  assert(!/https?:\/\//i.test(fallbackHtml), "Fallback dossier must contain 0 external URLs");
+  assert(fallbackHtml.includes('data-look="swiss"'));
+  assert(fallbackHtml.includes("Contradiction Radar"));
+});
+
+test("skill symlink parity: all six core StorySmith skills are linked under .agents/skills and .claude/skills", () => {
+  const expectedSkills = [
+    "storysmith",
+    "story-discovery",
+    "story-architecture",
+    "story-rehearsal",
+    "story-production",
+    "story-redteam",
+  ];
+
+  for (const name of expectedSkills) {
+    const canonicalSkill = join("skills", name, "SKILL.md");
+    assert(fs.existsSync(canonicalSkill), `Missing canonical skill file: ${canonicalSkill}`);
+
+    for (const root of [".agents/skills", ".claude/skills"]) {
+      const linkPath = join(root, name);
+      const stat = fs.lstatSync(linkPath);
+      assert(stat.isSymbolicLink(), `${linkPath} must be a relative symlink`);
+      const target = fs.readlinkSync(linkPath);
+      assert.equal(target, `../../skills/${name}`, `${linkPath} should point to ../../skills/${name}`);
+      assert(fs.existsSync(join(linkPath, "SKILL.md")), `${linkPath}/SKILL.md must resolve cleanly`);
+    }
+  }
+});
+
 
 
 
