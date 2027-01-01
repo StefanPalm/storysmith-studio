@@ -12,18 +12,23 @@
 Run with: uv run --with numpy,scipy python score.py. A sound is a mono array at 48 kHz, peaking near 1. Layer two or three for anything that matters.
 Leave air before the sound that matters: Mix.hush(a, b, depth) pulls every bed down, so the next thing you hear has power.
 CLI loudnorm pass (stdlib + ffmpeg, no numpy required):
-    python3 production/kit/foley.py --linear-loudnorm --in mix.wav --out master.wav --target-lufs -16 --target-tp -1.5 --lra 7"""
+    python3 production/kit/foley.py --linear-loudnorm --in mix.wav --out master.wav --target-lufs -16 --target-tp -1.5 --lra 7
+CLI Ma silence-window pass (enforces --linear-loudnorm + soft harmonic room-tone decay):
+    python3 production/kit/foley.py --ma-windows timeline.json --in mix.wav --out master.wav"""
 
 import argparse
+import array
 import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 
 try:
     import numpy as np
@@ -43,6 +48,13 @@ TAU = 2 * math.pi
 DEFAULT_LINEAR_LOUDNORM_LUFS = -16.0
 DEFAULT_LINEAR_LOUDNORM_TP = -1.5
 DEFAULT_LINEAR_LOUDNORM_LRA = 7.0
+
+MA_VISUAL_RANGE_SEC = (1.3, 1.6)
+MA_AUDIO_ONLY_RANGE_SEC = (0.9, 1.2)
+MA_ROOM_TONE_RANGE_DBFS = (-42.0, -36.0)
+MA_DEFAULT_ROOM_TONE_DBFS = -39.0
+MA_DIGITAL_MUTE_CLIFF_DBFS = -90.0
+MA_MAX_BUDGET = 2
 
 
 def _require_dsp_deps():
@@ -699,6 +711,7 @@ class Mix:
         s.v = None
         s.vs = []
         s.h = []
+        s._ma_windows = []
 
     def put(s, t, x, g=1.0, pan=0.0, rv=0.25, bus="fx"):
         i = int(round(t * SR))
@@ -736,6 +749,63 @@ class Mix:
 
     def hush(s, a, b, depth=0.1, fade=0.25, back=0.6, buses=("bed",)):
         s.h.append((a, b, depth, fade, back, buses))
+
+    def ma_window(
+        s,
+        start_sec,
+        end_sec,
+        room_tone_dbfs=MA_DEFAULT_ROOM_TONE_DBFS,
+        root_note="C3",
+        overtone_note="G4",
+        decay_tau_sec=1.65,
+        hush_depth=0.12,
+    ):
+        """Register a resonant Ma silence window with soft harmonic decay and room-tone floor.
+
+        Automatically forces two-pass --linear-loudnorm and disables quiet-passage lifting
+        during Mix.write() so dynamic AGC never erases the silence or creates a digital mute cliff.
+        """
+        start = float(start_sec)
+        end = float(end_sec)
+        dur = max(0.05, end - start)
+        clamped_dbfs = max(MA_ROOM_TONE_RANGE_DBFS[0], min(MA_ROOM_TONE_RANGE_DBFS[1], float(room_tone_dbfs)))
+        s.hush(start, end, depth=float(hush_depth), fade=0.18, back=0.35, buses=("bed", "mus"))
+        decay_mono = np.asarray(
+            synthesize_ma_decay_samples(
+                dur,
+                sample_rate=SR,
+                room_tone_dbfs=clamped_dbfs,
+                decay_tau_sec=float(decay_tau_sec),
+                root_hz=hz(root_note),
+                overtone_hz=hz(overtone_note),
+            ),
+            dtype=float,
+        )
+        s.put(start, decay_mono, g=1.0, pan=0.0, rv=0.35, bus="bed")
+        s._ma_windows.append(
+            {
+                "startSec": round(start, 3),
+                "endSec": round(end, 3),
+                "durationSec": round(dur, 3),
+                "roomToneDbfs": clamped_dbfs,
+                "decayTauSec": float(decay_tau_sec),
+                "rootNote": root_note,
+                "overtoneNote": overtone_note,
+                "linearLoudnormRequired": True,
+            }
+        )
+
+    def ma_windows(s, source):
+        """Load and register Ma silence windows from a plan/timeline/cues JSON path or object."""
+        for win in extract_ma_windows(source):
+            s.ma_window(
+                win["startSec"],
+                win["endSec"],
+                room_tone_dbfs=win.get("roomToneDbfs", MA_DEFAULT_ROOM_TONE_DBFS),
+                root_note=win.get("rootNote", "C3"),
+                overtone_note=win.get("overtoneNote", "G4"),
+                decay_tau_sec=win.get("decayTauSec", 1.65),
+            )
 
     def voice(s, path, gain=1.0, t=0.0, duck=0.45, rv=0.0):
         r, x = wavfile.read(path)
@@ -775,8 +845,14 @@ class Mix:
         target_lufs=None,
         target_tp=DEFAULT_LINEAR_LOUDNORM_TP,
         target_lra=DEFAULT_LINEAR_LOUDNORM_LRA,
+        ma_windows=None,
     ):
-        """room=(seconds, wet) ; level = how much quiet passages are lifted (0 = leave silence alone) ; lufs = rough final loudness ; hit_stems = stems inspected for cue transients ; linear_loudnorm = optional two-pass linear EBU R128 mastering (preserves quiet-breath hush)"""
+        """room=(seconds, wet) ; level = how much quiet passages are lifted (0 = leave silence alone) ; lufs = rough final loudness ; hit_stems = stems inspected for cue transients ; linear_loudnorm = optional two-pass linear EBU R128 mastering (preserves quiet-breath hush) ; ma_windows = optional Ma silence windows (auto-enforces linear_loudnorm=True and level=0)"""
+        if ma_windows:
+            s.ma_windows(ma_windows)
+        if s._ma_windows:
+            linear_loudnorm = True
+            level = 0.0
         T = np.arange(s.N + 4 * SR) / SR
         ir = make_ir(room[0])
         out = np.zeros((s.N + 4 * SR, 2))
@@ -1077,12 +1153,345 @@ def apply_linear_loudnorm(
     }
 
 
+# ---------- Ma (間) resonant silence windows (soft harmonic room-tone decay + linear loudnorm) ----------
+def _normalize_ma_window_entry(raw, default_room_tone_dbfs=MA_DEFAULT_ROOM_TONE_DBFS):
+    if not isinstance(raw, dict):
+        return None
+    start = raw.get("startSec", raw.get("start_sec", raw.get("atSec", raw.get("start"))))
+    end = raw.get("endSec", raw.get("end_sec", raw.get("end")))
+    dur = raw.get("durationSec", raw.get("duration_sec", raw.get("duration")))
+    if start is None:
+        return None
+    start = float(start)
+    if end is not None:
+        end = float(end)
+        dur = max(0.0, end - start)
+    elif dur is not None:
+        dur = max(0.0, float(dur))
+        end = start + dur
+    else:
+        return None
+
+    decay = raw.get("acousticDecay") if isinstance(raw.get("acousticDecay"), dict) else {}
+    room_tone = raw.get(
+        "roomToneDbfs",
+        raw.get("room_tone_dbfs", decay.get("roomToneDbfs", default_room_tone_dbfs)),
+    )
+    return {
+        "afterBeatId": raw.get("afterBeatId") or raw.get("beatId") or raw.get("id") or None,
+        "beforeBeatId": raw.get("beforeBeatId") or None,
+        "startSec": round(start, 3),
+        "endSec": round(end, 3),
+        "durationSec": round(dur, 3),
+        "roomToneDbfs": float(room_tone) if room_tone is not None else float(default_room_tone_dbfs),
+        "decayTauSec": float(raw.get("decayTauSec", decay.get("decayTauSec", 1.65))),
+        "rootNote": str(raw.get("rootNote", decay.get("rootNote", "C3"))),
+        "overtoneNote": str(raw.get("overtoneNote", decay.get("overtoneNote", "G4"))),
+        "linearLoudnormRequired": True,
+    }
+
+
+def extract_ma_windows(source, default_room_tone_dbfs=MA_DEFAULT_ROOM_TONE_DBFS):
+    """Extract normalized Ma silence windows from a JSON file path, timeline dict, cues dict, or list."""
+    data = source
+    if isinstance(source, (str, os.PathLike)):
+        data = json.loads(Path(source).read_text(encoding="utf-8"))
+
+    raw_list = []
+    if isinstance(data, list):
+        raw_list = data
+    elif isinstance(data, dict):
+        if isinstance(data.get("maWindows"), list) and data["maWindows"]:
+            raw_list = data["maWindows"]
+        elif isinstance(data.get("soundSpec"), dict) and isinstance(data["soundSpec"].get("maWindows"), list):
+            raw_list = data["soundSpec"]["maWindows"]
+        elif isinstance(data.get("scoreCues"), dict) and isinstance(data["scoreCues"].get("maWindows"), list):
+            raw_list = data["scoreCues"]["maWindows"]
+        elif isinstance(data.get("maEvents"), list) and data["maEvents"]:
+            raw_list = data["maEvents"]
+        elif isinstance(data.get("johakyu"), dict) and isinstance(data["johakyu"].get("maEvents"), list):
+            raw_list = data["johakyu"]["maEvents"]
+        elif isinstance(data.get("maEvent"), dict):
+            raw_list = [data["maEvent"]]
+        elif isinstance(data.get("maDecayCue"), dict):
+            raw_list = [data["maDecayCue"]]
+        elif isinstance(data.get("beats"), list):
+            for b in data["beats"]:
+                if isinstance(b, dict) and b.get("isMaAnchor") and isinstance(b.get("maWindow"), dict):
+                    raw_list.append({**b["maWindow"], "afterBeatId": b.get("id")})
+
+    windows = []
+    for item in raw_list:
+        norm_w = _normalize_ma_window_entry(item, default_room_tone_dbfs=default_room_tone_dbfs)
+        if norm_w is not None and norm_w["durationSec"] > 0:
+            windows.append(norm_w)
+    return windows
+
+
+def validate_ma_windows(
+    windows,
+    medium="visual",
+    linear_loudnorm=True,
+    max_ma_budget=MA_MAX_BUDGET,
+):
+    """Validate Ma silence windows against duration ceilings, room-tone floor, budget, and linear loudnorm."""
+    med = str(medium or "visual").strip().lower()
+    is_audio_only = med in ("audio-only", "audio_only", "audioonly", "audio")
+    lo_sec, hi_sec = MA_AUDIO_ONLY_RANGE_SEC if is_audio_only else MA_VISUAL_RANGE_SEC
+    floor_lo, floor_hi = MA_ROOM_TONE_RANGE_DBFS
+
+    issues = []
+    if not linear_loudnorm:
+        issues.append(
+            {
+                "code": "LINEAR_LOUDNORM_REQUIRED",
+                "message": "Ma windows require --linear-loudnorm so dynamic AGC never pumps silence upward.",
+            }
+        )
+    if len(windows) > int(max_ma_budget):
+        issues.append(
+            {
+                "code": "MA_OVERUSE",
+                "message": f"Found {len(windows)} Ma windows (max {int(max_ma_budget)}). Keep Signal-in-the-Void Ma selective.",
+            }
+        )
+
+    for idx, win in enumerate(windows):
+        dur = float(win["durationSec"])
+        rt = float(win.get("roomToneDbfs", MA_DEFAULT_ROOM_TONE_DBFS))
+        label = win.get("afterBeatId") or f"window-{idx + 1}"
+        if dur < lo_sec or dur > hi_sec:
+            issues.append(
+                {
+                    "code": "MA_DURATION_OUT_OF_RANGE",
+                    "window": label,
+                    "message": (
+                        f"Ma window '{label}' duration ({dur:.2f}s) is outside the "
+                        f"{'audio-only' if is_audio_only else 'visual'} ceiling ({lo_sec:.1f}-{hi_sec:.1f}s)."
+                    ),
+                }
+            )
+        if rt <= MA_DIGITAL_MUTE_CLIFF_DBFS:
+            issues.append(
+                {
+                    "code": "HARD_DIGITAL_MUTE",
+                    "window": label,
+                    "message": (
+                        f"Ma window '{label}' room tone ({rt:.1f} dBFS) hits hard digital mute; "
+                        f"require warm harmonic room-tone floor ({floor_lo:.0f} to {floor_hi:.0f} dBFS)."
+                    ),
+                }
+            )
+        elif rt < floor_lo or rt > floor_hi:
+            issues.append(
+                {
+                    "code": "ROOM_TONE_OUT_OF_BAND",
+                    "window": label,
+                    "message": (
+                        f"Ma window '{label}' room tone ({rt:.1f} dBFS) lies outside "
+                        f"{floor_lo:.0f} to {floor_hi:.0f} dBFS."
+                    ),
+                }
+            )
+
+    return {
+        "ok": len(issues) == 0,
+        "medium": "audio-only" if is_audio_only else "visual",
+        "ceiling_sec": [lo_sec, hi_sec],
+        "room_tone_band_dbfs": [floor_lo, floor_hi],
+        "linear_loudnorm_enforced": bool(linear_loudnorm),
+        "window_count": len(windows),
+        "max_ma_budget": int(max_ma_budget),
+        "issues": issues,
+        "windows": windows,
+    }
+
+
+def synthesize_ma_decay_samples(
+    duration_sec,
+    sample_rate=SR,
+    room_tone_dbfs=MA_DEFAULT_ROOM_TONE_DBFS,
+    decay_tau_sec=1.65,
+    root_hz=130.81,
+    overtone_hz=392.0,
+    seed=19,
+):
+    """Synthesize a soft harmonic decay + warm low-pass room-tone air bed calibrated to room_tone_dbfs.
+
+    Pure-Python stdlib safe (works without numpy/scipy) so CLI Ma-window rendering never permits
+    hard digital silence (-120 dBFS cliff).
+    """
+    n = max(1, int(round(float(duration_sec) * int(sample_rate))))
+    target_rms = 10.0 ** (float(room_tone_dbfs) / 20.0)
+    tau = max(0.25, float(decay_tau_sec))
+    sr = float(sample_rate)
+
+    prng = random.Random(seed)
+    # One-pole low-pass filtered pink/warm room air (~180 Hz cutoff)
+    alpha = math.exp(-TAU * 180.0 / sr)
+    one_minus_a = 1.0 - alpha
+    lp_state = 0.0
+    raw = [0.0] * n
+    sq_sum = 0.0
+
+    for i in range(n):
+        t = i / sr
+        lp_state = alpha * lp_state + one_minus_a * prng.gauss(0.0, 1.0)
+        harm_env = math.exp(-t / tau)
+        harmonic = (
+            0.55 * math.sin(TAU * float(root_hz) * t)
+            + 0.22 * math.sin(TAU * float(overtone_hz) * t + 0.4)
+        ) * harm_env
+        sample = 0.65 * lp_state + 0.35 * harmonic
+        raw[i] = sample
+        sq_sum += sample * sample
+
+    cur_rms = math.sqrt(sq_sum / n) + 1e-12
+    scale = target_rms / cur_rms
+    return [max(-0.95, min(0.95, s * scale)) for s in raw]
+
+
+def _measure_pcm16_rms_dbfs(samples_int16):
+    if not samples_int16:
+        return -120.0
+    sq = sum((s / 32768.0) ** 2 for s in samples_int16)
+    rms = math.sqrt(sq / len(samples_int16))
+    if rms <= 1e-6:
+        return -120.0
+    return round(20.0 * math.log10(rms), 2)
+
+
+def apply_ma_windows_to_wav(
+    src_wav,
+    dst_wav,
+    windows,
+    room_tone_dbfs=MA_DEFAULT_ROOM_TONE_DBFS,
+    sample_rate=SR,
+):
+    """Apply soft harmonic room-tone decay to Ma windows in a PCM16 WAV, preventing digital mute cliffs."""
+    src = Path(src_wav)
+    dst = Path(dst_wav)
+    if not src.exists():
+        raise FileNotFoundError(f"Audio file not found: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    with wave.open(str(src), "rb") as wf:
+        nch = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        fr = wf.getframerate()
+        nframes = wf.getnframes()
+        if sampwidth != 2:
+            raise ValueError(f"apply_ma_windows_to_wav requires 16-bit PCM WAV (got {sampwidth * 8}-bit)")
+        buf = array.array("h")
+        buf.frombytes(wf.readframes(nframes))
+        if sys.byteorder == "big":
+            buf.byteswap()
+
+    telemetry = []
+    floor_lo, floor_hi = MA_ROOM_TONE_RANGE_DBFS
+
+    for idx, win in enumerate(windows):
+        start_f = max(0, min(nframes, int(round(float(win["startSec"]) * fr))))
+        end_f = max(start_f, min(nframes, int(round(float(win["endSec"]) * fr))))
+        span_f = end_f - start_f
+        if span_f <= 0:
+            continue
+
+        target_dbfs = max(
+            floor_lo,
+            min(floor_hi, float(win.get("roomToneDbfs", room_tone_dbfs))),
+        )
+        root_note = win.get("rootNote", "C3")
+        overtone_note = win.get("overtoneNote", "G4")
+        decay_samples = synthesize_ma_decay_samples(
+            span_f / float(fr),
+            sample_rate=fr,
+            room_tone_dbfs=target_dbfs,
+            decay_tau_sec=float(win.get("decayTauSec", 1.65)),
+            root_hz=hz(root_note),
+            overtone_hz=hz(overtone_note),
+            seed=19 + idx * 7,
+        )
+
+        # Short edge crossfade (40ms) so entry/exit into Ma is click-free
+        fade_f = min(span_f // 4, max(1, int(0.04 * fr)))
+        before_slice = [buf[f * nch] for f in range(start_f, end_f)]
+        before_dbfs = _measure_pcm16_rms_dbfs(before_slice)
+
+        for k in range(span_f):
+            if k < fade_f:
+                w = k / float(fade_f)
+            elif k >= span_f - fade_f:
+                w = (span_f - 1 - k) / float(fade_f)
+            else:
+                w = 1.0
+            bed_val = decay_samples[k]
+            base_idx = (start_f + k) * nch
+            for ch in range(nch):
+                orig = buf[base_idx + ch] / 32768.0
+                # Duck existing bed softly toward 12% and blend in warm harmonic room-tone floor
+                mixed = orig * (1.0 - 0.88 * w) + bed_val * w
+                buf[base_idx + ch] = max(-32767, min(32767, int(round(mixed * 32767.0))))
+
+        after_slice = [buf[f * nch] for f in range(start_f, end_f)]
+        late_start = max(0, len(after_slice) - max(1, len(after_slice) // 3))
+        after_dbfs = _measure_pcm16_rms_dbfs(after_slice)
+        late_dbfs = _measure_pcm16_rms_dbfs(after_slice[late_start:])
+
+        telemetry.append(
+            {
+                "afterBeatId": win.get("afterBeatId"),
+                "startSec": round(start_f / float(fr), 3),
+                "endSec": round(end_f / float(fr), 3),
+                "durationSec": round(span_f / float(fr), 3),
+                "targetRoomToneDbfs": target_dbfs,
+                "beforeRmsDbfs": before_dbfs,
+                "afterRmsDbfs": after_dbfs,
+                "lateRmsDbfs": late_dbfs,
+                "hardMutePrevented": after_dbfs > MA_DIGITAL_MUTE_CLIFF_DBFS and late_dbfs > MA_DIGITAL_MUTE_CLIFF_DBFS,
+            }
+        )
+
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".foley-ma-", suffix=".wav", dir=str(dst.parent))
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        out_buf = array.array("h", buf)
+        if sys.byteorder == "big":
+            out_buf.byteswap()
+        with wave.open(str(tmp_path), "wb") as out_wf:
+            out_wf.setnchannels(nch)
+            out_wf.setsampwidth(2)
+            out_wf.setframerate(fr)
+            out_wf.writeframes(out_buf.tobytes())
+        os.replace(tmp_path, dst)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    return {
+        "src": str(src),
+        "dst": str(dst),
+        "sample_rate": fr,
+        "channels": nch,
+        "windows_applied": len(telemetry),
+        "hard_mute_prevented": all(t["hardMutePrevented"] for t in telemetry),
+        "linear_loudnorm_enforced": True,
+        "windows": telemetry,
+    }
+
+
 def build_arg_parser():
     parser = argparse.ArgumentParser(
         prog="foley.py",
         description=(
             "StorySmith Studio foley & mastering toolkit. Use --linear-loudnorm to run "
-            "two-pass linear EBU R128 loudness normalization (preserving QUIET_BREATH dynamics)."
+            "two-pass linear EBU R128 loudness normalization, and --ma-windows to apply "
+            "soft harmonic room-tone decay on Ma turning-point silences (auto-enforcing "
+            "--linear-loudnorm)."
         ),
     )
     parser.add_argument("--in", dest="input_wav", help="Input WAV/audio path")
@@ -1091,6 +1500,28 @@ def build_arg_parser():
         "--linear-loudnorm",
         action="store_true",
         help="Run two-pass linear EBU R128 loudnorm (preserves quiet-breath dynamic hush)",
+    )
+    parser.add_argument(
+        "--ma-windows",
+        dest="ma_windows",
+        help="JSON path to timeline/cues/windows containing Ma silence markers (auto-enforces --linear-loudnorm)",
+    )
+    parser.add_argument(
+        "--ma-room-tone-dbfs",
+        type=float,
+        default=MA_DEFAULT_ROOM_TONE_DBFS,
+        help=f"Warm room-tone decay floor in dBFS for Ma windows (target -42..-36, default: {MA_DEFAULT_ROOM_TONE_DBFS})",
+    )
+    parser.add_argument(
+        "--ma-medium",
+        choices=("visual", "audio-only"),
+        default="visual",
+        help="Delivery medium for Ma duration ceiling validation (visual: 1.3-1.6s, audio-only: 0.9-1.2s)",
+    )
+    parser.add_argument(
+        "--validate-ma-only",
+        action="store_true",
+        help="Validate --ma-windows JSON against Ma ceilings, room-tone floor, and linear-loudnorm rules without rendering",
     )
     parser.add_argument(
         "--measure-only",
@@ -1128,11 +1559,37 @@ def build_arg_parser():
 def main(argv=None):
     parser = build_arg_parser()
     args = parser.parse_args(argv)
-    if not args.linear_loudnorm and not args.measure_only:
+    if not args.linear_loudnorm and not args.measure_only and not args.ma_windows:
         parser.print_help()
         return 0
+
+    if args.validate_ma_only:
+        if not args.ma_windows:
+            parser.error("--ma-windows <path.json> is required with --validate-ma-only")
+        windows = extract_ma_windows(
+            args.ma_windows,
+            default_room_tone_dbfs=args.ma_room_tone_dbfs,
+        )
+        validation = validate_ma_windows(
+            windows,
+            medium=args.ma_medium,
+            linear_loudnorm=True,
+        )
+        if args.json:
+            print(json.dumps(validation, indent=2))
+        else:
+            status = "PASS" if validation["ok"] else "FAIL"
+            print(
+                f"[Ma Validation {status}] windows={validation['window_count']} "
+                f"medium={validation['medium']} linear_loudnorm=enforced "
+                f"issues={len(validation['issues'])}"
+            )
+            for issue in validation["issues"]:
+                print(f"  - {issue['code']}: {issue['message']}")
+        return 0 if validation["ok"] else 1
+
     if not args.input_wav:
-        parser.error("--in <path> is required with --linear-loudnorm or --measure-only")
+        parser.error("--in <path> is required with --linear-loudnorm, --ma-windows, or --measure-only")
 
     if args.measure_only:
         res = measure_loudnorm(
@@ -1152,24 +1609,55 @@ def main(argv=None):
             )
         return 0
 
+    dst_wav = args.output_wav or args.input_wav
+    ma_result = None
+    ma_validation = None
+    working_src = args.input_wav
+
+    if args.ma_windows:
+        windows = extract_ma_windows(
+            args.ma_windows,
+            default_room_tone_dbfs=args.ma_room_tone_dbfs,
+        )
+        ma_validation = validate_ma_windows(
+            windows,
+            medium=args.ma_medium,
+            linear_loudnorm=True,
+        )
+        # Always enforce two-pass linear loudnorm whenever Ma windows are applied
+        args.linear_loudnorm = True
+        ma_result = apply_ma_windows_to_wav(
+            working_src,
+            dst_wav,
+            windows,
+            room_tone_dbfs=args.ma_room_tone_dbfs,
+            sample_rate=args.sample_rate,
+        )
+        working_src = dst_wav
+
     res = apply_linear_loudnorm(
-        args.input_wav,
-        dst_wav=args.output_wav or args.input_wav,
+        working_src,
+        dst_wav=dst_wav,
         target_lufs=args.target_lufs,
         target_tp=args.target_tp,
         target_lra=args.lra,
         sample_rate=args.sample_rate,
     )
+    if ma_result is not None:
+        res["linear_loudnorm_enforced"] = True
+        res["ma_validation"] = ma_validation
+        res["ma_windows"] = ma_result
     if args.json:
         print(json.dumps(res, indent=2))
     else:
         p1 = res["pass1"]
         p2 = res["pass2"]
+        ma_note = f" | ma_windows={ma_result['windows_applied']} (linear-enforced)" if ma_result else ""
         print(
             f"[{res['mode']}] {res['src']} -> {res['dst']} | "
             f"in: I={p1.get('input_i')} LUFS TP={p1.get('input_tp')} dBTP LRA={p1.get('input_lra')} LU -> "
             f"out: I={p2.get('output_i')} LUFS TP={p2.get('output_tp')} dBTP LRA={p2.get('output_lra')} LU "
-            f"({p2.get('normalization_type', 'linear')})"
+            f"({p2.get('normalization_type', 'linear')}){ma_note}"
         )
     return 0
 
