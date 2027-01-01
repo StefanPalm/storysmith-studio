@@ -24,6 +24,9 @@ import {
   buildFfmpegArgs,
   renderContactSheetHtml,
   resolveCinemaTimeline,
+  resolveColorScript,
+  DEFAULT_MOTION_PRESET,
+  VALID_MOTION_PRESETS,
 } from "./production/kit/render-canvas.mjs";
 import {
   SHOT_SCALES,
@@ -89,10 +92,20 @@ import {
 import {
   forgeTheme,
   auditTheme,
+  applyBeatColorScript as applyThemeBeatColorScript,
   buildHostileStressSuite,
   runStressTests,
   parseArgs as parseThemeForgeArgs,
 } from "./production/kit/theme-forge.mjs";
+import {
+  INTENSITY_PRESETS,
+  MIN_CRISIS_RESOLUTION_HUE_DEG,
+  resolveIntensity,
+  compileColorScript,
+  checkCrisisResolutionSeparation,
+  parseArgs as parseColorScriptArgs,
+  runSelfTest as runColorScriptSelfTest,
+} from "./production/kit/color-script.mjs";
 import {
   parseArgs as parseRedteamArgs,
   validateSimulation,
@@ -3164,6 +3177,281 @@ test("skill symlink parity: all six core StorySmith skills are linked under .age
       assert(fs.existsSync(join(linkPath, "SKILL.md")), `${linkPath}/SKILL.md must resolve cleanly`);
     }
   }
+});
+
+test("color-script.mjs enforces brand-aware 3-position intensity defaults (0.55 unbranded vs 0.0 brand-locked) and explicit overrides", () => {
+  assert.deepEqual(INTENSITY_PRESETS, { static: 0.0, executive: 0.55, cinema: 1.0 });
+
+  // Unbranded Look-Kits default to Executive (0.55) on narrative arcs and Static (0.0) on static arc
+  for (const look of ["obsidian", "editorial", "swiss", "studio"]) {
+    const cs = compileColorScript({ base: look, arc: "classic-arc" });
+    assert.equal(cs.base.brandLocked, false);
+    assert.equal(cs.arc.intensity, 0.55, `${look} unbranded classic-arc should default to 0.55 Executive`);
+    assert.equal(cs.arc.intensityPreset, "executive");
+    assert.equal(cs.arc.intensitySource, "unbranded-executive-default");
+
+    const staticCs = compileColorScript({ base: look, arc: "static" });
+    assert.equal(staticCs.arc.intensity, 0.0);
+    assert.equal(staticCs.arc.intensityPreset, "static");
+  }
+
+  // Corporate brand-locked themes (theme-forge presets & forged bundles) default to Static (0.0)
+  for (const preset of ["fjordgrid", "aegisops", "lumencare"]) {
+    const cs = compileColorScript({ base: preset, arc: "classic-arc" });
+    assert.equal(cs.base.brandLocked, true);
+    assert.equal(cs.arc.intensity, 0.0, `${preset} brand-locked theme must default to 0.0 Static`);
+    assert.equal(cs.arc.intensityPreset, "static");
+    assert.equal(cs.arc.intensitySource, "brand-lock-default");
+    assert.equal(cs.summary.maxSurfaceDriftDeltaE, 0);
+  }
+
+  const customBrand = forgeTheme({
+    name: "Northwind Energy",
+    primaryHex: "#0B4F6C",
+    accentHex: "#D97706",
+    surface: "light",
+    tone: "technical",
+    density: "structured",
+  });
+  const lockedByBundle = compileColorScript({ base: customBrand, arc: "classic-arc" });
+  assert.equal(lockedByBundle.base.brandLocked, true);
+  assert.equal(lockedByBundle.arc.intensity, 0.0);
+
+  // Explicit opt-in overrides are respected on brand-locked themes
+  const optInNumeric = compileColorScript({ base: customBrand, arc: "classic-arc", intensity: 0.35 });
+  assert.equal(optInNumeric.base.brandLocked, true);
+  assert.equal(optInNumeric.arc.intensity, 0.35);
+  assert.equal(optInNumeric.arc.intensitySource, "explicit");
+  assert(optInNumeric.summary.maxSurfaceDriftDeltaE > 0);
+
+  const optInNamed = resolveIntensity({ intensity: "cinema", brandLocked: true, arc: "classic-arc" });
+  assert.equal(optInNamed.value, 1.0);
+  assert.equal(optInNamed.preset, "cinema");
+
+  // CLI flag parsing & --theme implies brand-locked unless overridden
+  const parsedTheme = parseColorScriptArgs(["--theme", "fjordgrid", "--arc", "classic-arc"]);
+  assert.equal(parsedTheme.brandLocked, true);
+  assert.equal(parsedTheme.base, "fjordgrid");
+  assert.equal(parsedTheme.intensity, null);
+
+  const parsedOptIn = parseColorScriptArgs(["--theme", "fjordgrid", "--intensity", "0.55"]);
+  assert.equal(parsedOptIn.brandLocked, true);
+  assert.equal(parsedOptIn.intensity, 0.55);
+
+  const cliOut = execFileSync(
+    process.execPath,
+    ["production/kit/color-script.mjs", "--base", "obsidian", "--arc", "classic-arc"],
+    { encoding: "utf8" },
+  );
+  const cliJson = JSON.parse(cliOut);
+  assert.equal(cliJson.arc.intensity, 0.55);
+  assert.equal(cliJson.summary.allBeatsPassed, true);
+});
+
+test("color-script.mjs guarantees per-beat APCA/WCAG/Deuteranopia compliance across Look-Kits + hostile brands and crisis-vs-resolution hue separation", () => {
+  const report = runColorScriptSelfTest();
+  assert.equal(report.passed, true);
+  assert.equal(report.totalContrastFails, 0);
+  assert.equal(report.totalCvdFails, 0);
+  assert.equal(report.failedChecks.length, 0);
+  assert(report.totalBeatsVerified >= 200);
+
+  // Crisis (crimson/terracotta) vs Resolution (cool daylight/slate-emerald) never collapse into same warm-amber hue
+  for (const look of ["obsidian", "editorial", "swiss", "studio"]) {
+    for (const intensity of [0.55, 1.0]) {
+      const cs = compileColorScript({ base: look, arc: "classic-arc", intensity });
+      assert.equal(cs.summary.allBeatsPassed, true, `${look} @ k=${intensity} failed beat audit`);
+      const sep = checkCrisisResolutionSeparation(cs.beats, { intensity });
+      assert.equal(sep.checked, true);
+      assert.equal(sep.passed, true, `${look} @ k=${intensity} crisis/resolution hue separation failed: ${JSON.stringify(sep)}`);
+      assert(
+        sep.minSurfaceHueDeltaDeg >= MIN_CRISIS_RESOLUTION_HUE_DEG,
+        `${look} @ k=${intensity} surface hue delta ${sep.minSurfaceHueDeltaDeg} < ${MIN_CRISIS_RESOLUTION_HUE_DEG}`,
+      );
+      assert(
+        sep.minGlowHueDeltaDeg >= MIN_CRISIS_RESOLUTION_HUE_DEG,
+        `${look} @ k=${intensity} glow hue delta ${sep.minGlowHueDeltaDeg} < ${MIN_CRISIS_RESOLUTION_HUE_DEG}`,
+      );
+    }
+  }
+
+  // Hostile corporate brand stress cases pass per-beat APCA, WCAG, and Deuteranopia even when pushed to cinema intensity
+  for (const hostile of buildHostileStressSuite()) {
+    const forged = forgeTheme(hostile);
+    const cs = compileColorScript({ base: forged, arc: "crisis-to-clarity", intensity: 1.0 });
+    assert.equal(cs.summary.allBeatsPassed, true, `${hostile.id} failed color-script audit`);
+    assert.equal(cs.summary.totalContrastFails, 0);
+    assert.equal(cs.summary.totalCvdFails, 0);
+    assert.equal(cs.summary.crisisResolutionSeparation.passed, true);
+  }
+});
+
+test("living-motion.js enforces executive-first presets (executive <=2% overshoot/0 bounces, cinema <=6% clamp, minimal 0%), staggerWave, arcInterpolate, and motionBudgetGuard", async () => {
+  const motionSrc = read("production/kit/living-motion.js");
+  assert(!/https?:\/\//i.test(motionSrc), "living-motion.js must be offline with zero remote URLs");
+  assert.equal(typeof globalThis.document, "undefined");
+
+  const lm = await import(
+    `data:text/javascript;base64,${Buffer.from(motionSrc, "utf8").toString("base64")}`
+  );
+
+  assert.equal(lm.DEFAULT_MOTION_PRESET, "executive");
+  assert.deepEqual(lm.VALID_MOTION_PRESETS, ["executive", "cinema", "minimal"]);
+
+  // Executive (default): <= 1% coil, <= 2% peak overshoot, 0 secondary bounces
+  const defProfile = lm.profileMotionCurve((t) => lm.anticipateAndSettle(t));
+  const execProfile = lm.profileMotionCurve((t) => lm.anticipateAndSettle(t, { preset: "executive" }));
+  assert.deepEqual(defProfile, execProfile);
+  assert(execProfile.coilDipPct <= 1.0, `executive coil ${execProfile.coilDipPct}% must be <= 1%`);
+  assert(execProfile.overshootPct > 0 && execProfile.overshootPct <= 2.0, `executive overshoot ${execProfile.overshootPct}% must be within (0, 2%]`);
+  assert.equal(execProfile.secondaryBounce, false);
+  assert.equal(execProfile.endValue, 1);
+
+  // Cinema (opt-in): calibrated -2.6% phase-locked coil + +3.4% overshoot, 0 bounces, hard <= 6% clamp
+  const cinemaProfile = lm.profileMotionCurve((t) => lm.anticipateAndSettle(t, { preset: "cinema" }));
+  assert.equal(cinemaProfile.coilDipPct, 2.6);
+  assert.equal(cinemaProfile.overshootPct, 3.4);
+  assert.equal(cinemaProfile.secondaryBounce, false);
+  assert.equal(lm.anticipateAndSettle(0, { preset: "cinema" }), 0);
+  assert.equal(lm.anticipateAndSettle(1, { preset: "cinema" }), 1);
+
+  const clampedCinema = lm.profileMotionCurve((t) =>
+    lm.anticipateAndSettle(t, { preset: "cinema", overshoot: 0.25, coilDepth: 0.2 }),
+  );
+  assert(clampedCinema.overshootPct <= 6.01, `clamped overshoot ${clampedCinema.overshootPct}% exceeded 6%`);
+  assert(clampedCinema.coilDipPct <= 5.01, `clamped coil ${clampedCinema.coilDipPct}% exceeded 5%`);
+  assert.equal(clampedCinema.secondaryBounce, false);
+
+  // Minimal: pure smooth ease-out, 0% coil, 0% overshoot, 0 bounces
+  const minProfile = lm.profileMotionCurve((t) => lm.anticipateAndSettle(t, { preset: "minimal" }));
+  assert.equal(minProfile.coilDipPct, 0);
+  assert.equal(minProfile.overshootPct, 0);
+  assert.equal(minProfile.secondaryBounce, false);
+  assert.equal(minProfile.endValue, 1);
+
+  // staggerWave: purposeful 65-85ms lead-in ordering
+  assert(lm.MOTION_PRESETS.executive.stepMs >= 65 && lm.MOTION_PRESETS.executive.stepMs <= 85);
+  assert(lm.MOTION_PRESETS.cinema.stepMs >= 65 && lm.MOTION_PRESETS.cinema.stepMs <= 85);
+  assert(lm.MOTION_PRESETS.minimal.stepMs >= 65 && lm.MOTION_PRESETS.minimal.stepMs <= 85);
+  const w0 = lm.staggerWave(0.25, 0);
+  const w1 = lm.staggerWave(0.25, 1);
+  const w2 = lm.staggerWave(0.25, 2);
+  const w3 = lm.staggerWave(0.25, 3);
+  assert(w0 > w1 && w1 > w2 && w2 > w3, "staggerWave must stagger arrivals in readable order");
+
+  // arcInterpolate: gentle curved path for executive/cinema, linear for minimal, hard curvature clamp <= 0.22
+  const arcStart = lm.arcInterpolate({ x: 0, y: 100 }, { x: 200, y: 100 }, 0);
+  const arcMid = lm.arcInterpolate({ x: 0, y: 100 }, { x: 200, y: 100 }, 0.5);
+  const arcEnd = lm.arcInterpolate({ x: 0, y: 100 }, { x: 200, y: 100 }, 1);
+  assert.equal(arcStart.x, 0);
+  assert.equal(arcEnd.x, 200);
+  assert(Math.abs(arcMid.y - 100) > 1, "executive arcInterpolate should gently curve off the linear chord");
+  const minArcMid = lm.arcInterpolate({ x: 0, y: 100 }, { x: 200, y: 100 }, 0.5, undefined, { preset: "minimal" });
+  assert.equal(minArcMid.y, 100);
+  const clampedArc = lm.arcInterpolate({ x: 0, y: 0 }, { x: 100, y: 0 }, 0.5, 0.9);
+  assert(Math.abs(clampedArc.y) <= 100 * 0.22 * 0.5 + 1e-6);
+
+  // motionBudgetGuard: hard cap <= 4 concurrent movers & <= 6% overshoot
+  const cleanBudget = lm.motionBudgetGuard({
+    overshoot: lm.MOTION_PRESETS.executive.overshoot,
+    coilDepth: lm.MOTION_PRESETS.executive.coilDepth,
+    stepMs: lm.MOTION_PRESETS.executive.stepMs,
+    concurrentMovers: 4,
+    curvature: lm.MOTION_PRESETS.executive.curvature,
+  });
+  assert.equal(cleanBudget.clamped, false);
+  assert.equal(cleanBudget.verdict, "executive-clean");
+
+  const overBudget = lm.motionBudgetGuard({
+    overshoot: 0.18,
+    coilDepth: 0.12,
+    concurrentMovers: 7,
+    movers: ["a", "b", "c", "d", "e", "f", "g"],
+    curvature: 0.5,
+  });
+  assert.equal(overBudget.clamped, true);
+  assert.equal(overBudget.verdict, "over-budget");
+  assert.equal(overBudget.safe.concurrentMovers, 4);
+  assert.equal(overBudget.safe.movers.length, 4);
+  assert.equal(overBudget.safe.overshoot, 0.06);
+  assert.equal(overBudget.safe.coilDepth, 0.05);
+  assert.equal(overBudget.safe.curvature, 0.22);
+});
+
+test("look-kit.js, theme-forge.mjs, and render-canvas.mjs integrate beat Color Scripts and Living Motion presets cleanly with full backward compatibility", async () => {
+  const lookSrc = read("production/kit/look-kit.js");
+  const lookKit = await import(
+    `data:text/javascript;base64,${Buffer.from(lookSrc, "utf8").toString("base64")}`
+  );
+
+  // 1. look-kit.js preserves backward compatibility and resolves beat tokens without mutating LOOKS
+  const baseObsidian = lookKit.resolveLook("obsidian");
+  const origBg = baseObsidian.bg;
+  const cs = compileColorScript({ base: "obsidian", arc: "classic-arc" });
+  const crisisLook = lookKit.resolveLook("obsidian", { colorScript: cs, role: "crisis" });
+  const resolutionLook = lookKit.resolveBeatLook("obsidian", cs, "resolution");
+  assert.equal(lookKit.LOOKS.obsidian.bg, origBg);
+  assert.equal(crisisLook.colorBeat.role, "crisis");
+  assert.equal(resolutionLook.colorBeat.role, "resolution");
+  assert.notEqual(crisisLook.bg, resolutionLook.bg);
+  assert.equal(lookKit.resolveBeatLook("obsidian", null).bg, origBg);
+
+  // 2. theme-forge.mjs marks forged corporate bundles as brandLocked and applies optional beat tokens cleanly
+  const forged = forgeTheme({
+    name: "FjordGrid",
+    primaryHex: "#0B4F6C",
+    accentHex: "#D97706",
+    surface: "light",
+    tone: "technical",
+    density: "structured",
+  });
+  assert.equal(forged.brandLocked, true);
+  assert.equal(forged.lookKit.brandLocked, true);
+  assert.equal(forged.colorScriptDefaults.defaultIntensity, 0.0);
+
+  const optInBrandScript = compileColorScript({ base: forged, arc: "classic-arc", intensity: 0.55 });
+  const forgedOrigBg = forged.lookKit.bg;
+  const beatBundle = applyThemeBeatColorScript(forged, optInBrandScript, "crisis");
+  assert.equal(forged.lookKit.bg, forgedOrigBg, "applyBeatColorScript must not mutate original forged bundle");
+  assert.equal(beatBundle.activeBeat.role, "crisis");
+  assert.equal(beatBundle.lookKit.bg, optInBrandScript.beats.find((b) => b.role === "crisis").lookKit.bg);
+  assert.equal(applyThemeBeatColorScript(forged, null), forged);
+
+  // 3. render-canvas.mjs exposes --color-script & --motion-preset cleanly without breaking existing flags
+  assert.equal(DEFAULT_MOTION_PRESET, "executive");
+  assert.deepEqual(VALID_MOTION_PRESETS, ["executive", "cinema", "minimal"]);
+
+  const helpOut = execFileSync(process.execPath, ["production/kit/render-canvas.mjs", "--help"], {
+    encoding: "utf8",
+  });
+  assert(helpOut.includes("--color-script"));
+  assert(helpOut.includes("--motion-preset"));
+
+  const parsed = parseRenderCanvasArgs([
+    "demo/film.html",
+    "--out",
+    "build/out.mp4",
+    "--color-script",
+    "classic-arc",
+    "--motion-preset",
+    "cinema",
+  ]);
+  assert.equal(parsed.colorScript, "classic-arc");
+  assert.equal(parsed.motionPreset, "cinema");
+
+  const defaultParsed = parseRenderCanvasArgs(["demo/film.html", "--out", "build/out.mp4"]);
+  assert.equal(defaultParsed.colorScript, null);
+  assert.equal(defaultParsed.motionPreset, null);
+
+  assert.throws(
+    () => parseRenderCanvasArgs(["demo/film.html", "--motion-preset", "bouncy"]),
+    /--motion-preset must be one of/,
+  );
+
+  const resolvedArc = resolveColorScript("classic-arc");
+  assert.equal(resolvedArc.beats.length, 6);
+  assert.equal(resolvedArc.arc.intensity, 0.55);
+  assert.equal(resolvedArc.summary.allBeatsPassed, true);
 });
 
 

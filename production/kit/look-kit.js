@@ -276,21 +276,84 @@ export function registerLook(lookOrTheme) {
   return normalized;
 }
 
-export function resolveLook(idOrLook = "obsidian") {
-  if (idOrLook && typeof idOrLook === "object") {
-    return normalizeLookObject(idOrLook);
+function pickColorScriptBeat(beatOrScript, selector = 0) {
+  if (!beatOrScript || typeof beatOrScript !== "object") return null;
+  if (!Array.isArray(beatOrScript.beats)) return beatOrScript;
+  const beats = beatOrScript.beats;
+  if (beats.length === 0) return null;
+  if (typeof selector === "number" && Number.isInteger(selector)) {
+    const idx = Math.max(0, Math.min(beats.length - 1, selector));
+    return beats[idx];
   }
-  const key = String(idOrLook || "obsidian");
-  const look = LOOKS[key] || CUSTOM_LOOKS.get(key);
-  if (!look) {
-    const valid = [...Object.keys(LOOKS), ...CUSTOM_LOOKS.keys()].join(", ");
-    throw new Error(`Unknown look "${key}". Valid: ${valid}`);
+  if (typeof selector === "string" && selector.trim()) {
+    const needle = selector.trim().toLowerCase();
+    const match = beats.find(
+      (b) =>
+        String(b.id || "").toLowerCase() === needle ||
+        String(b.role || "").toLowerCase() === needle ||
+        String(b.beatNumber ?? "") === needle,
+    );
+    if (match) return match;
   }
-  return look;
+  return beats[0];
 }
 
-export function getLook(idOrLook = "obsidian") {
-  return resolveLook(idOrLook);
+export function applyBeatColorScript(lookOrId, beatOrScript, selector = 0) {
+  const base = resolveLook(lookOrId);
+  if (!beatOrScript) return base;
+  const beat = pickColorScriptBeat(beatOrScript, selector);
+  if (!beat) return base;
+  const beatTokens =
+    beat.lookKit && typeof beat.lookKit === "object"
+      ? beat.lookKit
+      : beat.tokens && typeof beat.tokens === "object"
+        ? beat.tokens
+        : beat;
+  const merged = normalizeLookObject({
+    ...base,
+    ...beatTokens,
+  });
+  return {
+    ...merged,
+    colorBeat: {
+      beatIndex: beat.beatIndex ?? 0,
+      beatNumber: beat.beatNumber ?? (beat.beatIndex ?? 0) + 1,
+      role: beat.role ?? merged.colorScriptRole ?? null,
+      label: beat.label ?? null,
+      intensity: merged.colorScriptIntensity ?? beat.intensity ?? null,
+      brandDriftDeltaE: beat.telemetry?.brandDriftDeltaE ?? null,
+    },
+  };
+}
+
+export function resolveBeatLook(idOrLook = "obsidian", beatOrScript = null, selector = 0) {
+  return applyBeatColorScript(idOrLook, beatOrScript, selector);
+}
+
+export function resolveLook(idOrLook = "obsidian", opts = null) {
+  let base;
+  if (idOrLook && typeof idOrLook === "object") {
+    base = normalizeLookObject(idOrLook);
+  } else {
+    const key = String(idOrLook || "obsidian");
+    base = LOOKS[key] || CUSTOM_LOOKS.get(key);
+    if (!base) {
+      const valid = [...Object.keys(LOOKS), ...CUSTOM_LOOKS.keys()].join(", ");
+      throw new Error(`Unknown look "${key}". Valid: ${valid}`);
+    }
+  }
+  if (opts && typeof opts === "object" && (opts.colorBeat || opts.colorScript)) {
+    return applyBeatColorScript(
+      base,
+      opts.colorBeat || opts.colorScript,
+      opts.beatIndex ?? opts.beatId ?? opts.role ?? opts.beat ?? 0,
+    );
+  }
+  return base;
+}
+
+export function getLook(idOrLook = "obsidian", opts = null) {
+  return resolveLook(idOrLook, opts);
 }
 
 export function lookCSS(look) {
