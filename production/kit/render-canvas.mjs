@@ -6,6 +6,10 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compileCinemaTimeline } from "./cinema-cut.mjs";
+import { compileColorScript, ARC_PRESETS as COLOR_SCRIPT_ARCS } from "./color-script.mjs";
+
+export const DEFAULT_MOTION_PRESET = "executive";
+export const VALID_MOTION_PRESETS = Object.freeze(["executive", "cinema", "minimal"]);
 
 export const ASPECT_SIZES = {
   "16:9": { width: 1920, height: 1080 },
@@ -29,6 +33,10 @@ Options:
   --audio <file>            Optional audio file (WAV/M4A/MP3) muxed as stereo AAC
   --cinema-plan <file.json> Optional cinema timeline or beat plan JSON injected as
                             window.__CINEMA_TIMELINE__ (alias: --timeline <file>)
+  --color-script <file|arc> Optional compiled Color Script JSON or arc name injected as
+                            window.__COLOR_SCRIPT__ (and served at /__color-script.json)
+  --motion-preset <name>    Optional Living Motion preset: executive | cinema | minimal
+                            (default: executive; exposed as window.__MOTION_PRESET__)
   --sheet <file.jpg|png>    Write a Canvas-composited blind-critic contact sheet
   --sheets-only             Generate contact sheet / --frames-dir only (skip MP4 encode)
   --sheet-cols <n>          Columns in the contact sheet grid (default: 4)
@@ -66,6 +74,8 @@ export function parseArgs(argv) {
     out: null,
     audio: null,
     cinemaPlan: null,
+    colorScript: null,
+    motionPreset: null,
     sheet: null,
     sheetsOnly: false,
     framesDir: null,
@@ -102,6 +112,16 @@ export function parseArgs(argv) {
       opts.audio = nextValue(a, i++);
     } else if (a === "--cinema-plan" || a === "--timeline") {
       opts.cinemaPlan = nextValue(a, i++);
+    } else if (a === "--color-script") {
+      opts.colorScript = nextValue(a, i++);
+    } else if (a === "--motion-preset") {
+      const raw = nextValue(a, i++).trim().toLowerCase();
+      if (!VALID_MOTION_PRESETS.includes(raw)) {
+        throw Error(
+          `--motion-preset must be one of: ${VALID_MOTION_PRESETS.join(", ")}`,
+        );
+      }
+      opts.motionPreset = raw;
     } else if (a === "--sheet") {
       opts.sheet = nextValue(a, i++);
     } else if (a === "--sheets-only") {
@@ -482,7 +502,55 @@ export function loadCinemaTimeline(
   return resolveCinemaTimeline(raw, { fps, width, height });
 }
 
-function startStaticServer(htmlPath, onFrame, cinemaTimeline = null) {
+export function resolveColorScript(dataOrArc, opts = {}) {
+  if (typeof dataOrArc === "string") {
+    const key = dataOrArc.trim();
+    if (Object.prototype.hasOwnProperty.call(COLOR_SCRIPT_ARCS, key)) {
+      return compileColorScript({
+        base: opts.base || "obsidian",
+        arc: key,
+        ...(opts.intensity !== undefined ? { intensity: opts.intensity } : {}),
+        ...(opts.brandLocked !== undefined ? { brandLocked: opts.brandLocked } : {}),
+      });
+    }
+    throw Error(
+      `Unknown color script arc "${dataOrArc}". Provide a JSON file path or one of: ${Object.keys(COLOR_SCRIPT_ARCS).join(", ")}`,
+    );
+  }
+  if (!dataOrArc || typeof dataOrArc !== "object") {
+    throw Error("Color script must be an arc name or a JSON object");
+  }
+  const alreadyCompiled =
+    typeof dataOrArc.schemaVersion === "string" &&
+    dataOrArc.schemaVersion.includes("color-script") &&
+    Array.isArray(dataOrArc.beats) &&
+    dataOrArc.beats.every((b) => b && b.lookKit && typeof b.lookKit === "object");
+  if (alreadyCompiled) {
+    return dataOrArc;
+  }
+  return compileColorScript(dataOrArc);
+}
+
+export function loadColorScript(spec, opts = {}) {
+  const raw = String(spec || "").trim();
+  if (!raw) throw Error("--color-script requires a JSON path or arc name");
+  const resolved = path.resolve(raw);
+  if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+    const data = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    return resolveColorScript(data, opts);
+  }
+  if (Object.prototype.hasOwnProperty.call(COLOR_SCRIPT_ARCS, raw)) {
+    return resolveColorScript(raw, opts);
+  }
+  throw Error(`Color script not found: ${spec}`);
+}
+
+function startStaticServer(
+  htmlPath,
+  onFrame,
+  cinemaTimeline = null,
+  colorScript = null,
+) {
   const here = path.dirname(path.resolve(htmlPath));
   const shared = {
     "/node_modules/": path.join(REPO_ROOT, "node_modules"),
@@ -501,6 +569,16 @@ function startStaticServer(htmlPath, onFrame, cinemaTimeline = null) {
       }
       res.setHeader("content-type", "application/json; charset=utf-8");
       res.end(JSON.stringify(cinemaTimeline));
+      return;
+    }
+    if (req.method === "GET" && asked === "/__color-script.json") {
+      if (!colorScript) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      res.end(JSON.stringify(colorScript));
       return;
     }
     if (req.method === "POST" && asked === "/__frame") {
@@ -618,6 +696,10 @@ export async function renderCanvas(rawOptions) {
         height: opts.height,
       })
     : null;
+  const colorScript = opts.colorScript
+    ? loadColorScript(opts.colorScript)
+    : null;
+  const motionPreset = opts.motionPreset || DEFAULT_MOTION_PRESET;
 
   let chromium;
   try {
@@ -633,6 +715,7 @@ export async function renderCanvas(rawOptions) {
     htmlPath,
     (buf) => frameSink(buf),
     cinemaTimeline,
+    colorScript,
   );
   const launchArgs = ["--enable-gpu", "--ignore-gpu-blocklist"];
   if (process.platform === "darwin") launchArgs.push("--use-angle=metal");
@@ -659,6 +742,15 @@ export async function renderCanvas(rawOptions) {
     );
 
     const page = await context.newPage();
+    await page.addInitScript(
+      ({ cs, preset }) => {
+        window.__MOTION_PRESET__ = preset;
+        if (cs) {
+          window.__COLOR_SCRIPT__ = cs;
+        }
+      },
+      { cs: colorScript, preset: motionPreset },
+    );
     if (cinemaTimeline) {
       await page.addInitScript((tl) => {
         window.__CINEMA_TIMELINE__ = tl;

@@ -1173,6 +1173,7 @@ export function forgeTheme(rawDna) {
     frameAccent: profile.frameAccent,
     kickerShape: profile.kickerShape,
     stagePadding,
+    brandLocked: true,
   };
 
   // 8. Modality 2 — Three.js stage-3d.js STAGE_LOOKS Compatible Rig
@@ -1317,6 +1318,12 @@ export function forgeTheme(rawDna) {
 
   return {
     dna,
+    brandLocked: true,
+    colorScriptDefaults: {
+      brandLocked: true,
+      defaultIntensity: 0.0,
+      intensityPreset: "static",
+    },
     lookKit,
     stage3d,
     cssVars: { map: cssVarMap, cssText },
@@ -1324,6 +1331,58 @@ export function forgeTheme(rawDna) {
     sonicRecipe,
     repairs,
     audit,
+  };
+}
+
+/**
+ * Applies a compiled Color Script beat (or full compiled Color Script + selector)
+ * onto a forged corporate brand theme bundle without mutating the original theme.
+ * Returns the original bundle unchanged when beatOrScript is omitted.
+ */
+export function applyBeatColorScript(forgedTheme, beatOrScript, selector = 0) {
+  if (!forgedTheme || typeof forgedTheme !== "object") {
+    throw new Error("applyBeatColorScript expects a forged theme bundle.");
+  }
+  if (!beatOrScript || typeof beatOrScript !== "object") return forgedTheme;
+  let beat = beatOrScript;
+  if (Array.isArray(beatOrScript.beats)) {
+    const beats = beatOrScript.beats;
+    if (beats.length === 0) return forgedTheme;
+    if (typeof selector === "number" && Number.isInteger(selector)) {
+      beat = beats[Math.max(0, Math.min(beats.length - 1, selector))];
+    } else if (typeof selector === "string" && selector.trim()) {
+      const needle = selector.trim().toLowerCase();
+      beat =
+        beats.find(
+          (b) =>
+            String(b.id || "").toLowerCase() === needle ||
+            String(b.role || "").toLowerCase() === needle ||
+            String(b.beatNumber ?? "") === needle,
+        ) || beats[0];
+    } else {
+      beat = beats[0];
+    }
+  }
+  if (!beat) return forgedTheme;
+  const beatLook =
+    beat.lookKit && typeof beat.lookKit === "object"
+      ? beat.lookKit
+      : beat.tokens && typeof beat.tokens === "object"
+        ? beat.tokens
+        : null;
+  return {
+    ...forgedTheme,
+    lookKit: beatLook ? { ...forgedTheme.lookKit, ...beatLook } : forgedTheme.lookKit,
+    stage3d: beat.stage3d ? { ...forgedTheme.stage3d, ...beat.stage3d } : forgedTheme.stage3d,
+    cssVars: beat.cssVars || forgedTheme.cssVars,
+    pptxPalette: beat.pptxPalette || forgedTheme.pptxPalette,
+    activeBeat: {
+      beatIndex: beat.beatIndex ?? 0,
+      beatNumber: beat.beatNumber ?? (beat.beatIndex ?? 0) + 1,
+      role: beat.role ?? beatLook?.colorScriptRole ?? null,
+      label: beat.label ?? null,
+      intensity: beatLook?.colorScriptIntensity ?? beat.intensity ?? null,
+    },
   };
 }
 
