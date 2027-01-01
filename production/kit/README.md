@@ -19,9 +19,10 @@ You need Node 20 or later, `npm install`, `npx playwright install chromium`, ffm
 | `limbs.js`, `hands.js` | Real elbows, knees and fingers. `people.js` brings them along. `inHand` places a thing in a hand                                                                                                                                                              |
 | `acting.js`            | `base` pose, `attend` (eyes first, the head follows in a small dip, a blink hides the turn), `walk`, `reach` (a hand at a point in the world), `plant` (feet that stay put), `hop`, `place`                                                                   |
 | `stage.js`             | `film({ frames, shots, act, light, grade })`. Every frame averages many samples over the lens, the shutter and the lights, so focus, motion and shadows are soft. Hair and cloth settle afresh at each cut (`lagFrom`). `haze` makes light visible in the air |
-| `foley.py`             | Synthesised steps, wood, cloth, breath, glass, rain, ice, piano, hum, strings and rooms. `Mix` ducks under the voice, prints what is loudest each second, checks cue transients, and supports two-pass linear EBU R128 `loudnorm` (`--linear-loudnorm`, `LRA=7`, `-16 LUFS`) so `QUIET_BREATH` troughs stay hushed |
+| `foley.py`             | Synthesised steps, wood, cloth, breath, glass, rain, ice, piano, hum, strings and rooms. `Mix` ducks under the voice, prints what is loudest each second, checks cue transients, supports two-pass linear EBU R128 `loudnorm` (`--linear-loudnorm`, `LRA=7`, `-16 LUFS`), and applies `--ma-windows` soft harmonic room-tone decay (`-42..-36 dBFS`, never hard digital mute) while auto-enforcing `--linear-loudnorm` |
 | `shot-grammar.mjs`     | Zero-dependency 6-scale Shot-Scale Grammar & Monotony Linter (`npm run cinema:lint`): audits `MACRO_WORLD`/`HERO_STAT`/`DATA_PROOF`/`HUMAN_ARTIFACT`/`TENSION_CONTRAST`/`QUIET_BREATH` variety, missing breaths, flat motion variance, `0ms` A/V cut lock, uniform transitions, and `<18px` micro-label legibility, emitting a Pacing Heartbeat report + `0–100` health score |
-| `cinema-cut.mjs`       | Zero-dependency Walter Murch J/L-Cut Timeline Compiler (`npm run cinema:cut`): snaps J-cut audio leads (`+0.6s..+1.1s`) and L-cut visual lingers (`-0.6s..-1.0s`) to narrative word/clause anchors, emits beat-matched micro-transitions (`clean_cut`, `camera_push_through`, `darkness_breath`, `match_dissolve`), sonic bridge cues, automatic WebVTT sidecar captions (`.vtt`), and an optional offline interactive NLE pacing heartbeat HTML visualizer (`--heartbeat`) |
+| `johakyu-pacing.mjs`   | Zero-dependency Jo-Ha-Kyū (序破急) Pacing & Selective "Signal-in-the-Void" *Ma* (間) Compiler (`npm run cinema:pacing`): builds Jo → Ha → Kyū macro tempo curves, caps dedicated Ma turning-point beats to `1–2` (`--ma-budget`), flags `>= 3` consecutive identical spatial template / density tier / pacing pattern runs, enforces visual (`1.3–1.6s` + living micro-drift) and audio-only (`0.9–1.2s`) Ma ceilings, and emits `-42..-36 dBFS` room-tone decay + `--linear-loudnorm` cues |
+| `cinema-cut.mjs`       | Zero-dependency Walter Murch J/L-Cut Timeline Compiler (`npm run cinema:cut`): snaps J-cut audio leads (`+0.6s..+1.1s`) and L-cut visual lingers (`-0.6s..-1.0s`) to narrative word/clause anchors, supports optional `--pacing johakyu` (`--ma-budget`) for Jo-Ha-Kyū macro rhythm & selective Ma turning points, emits beat-matched micro-transitions, sonic bridge cues, automatic WebVTT sidecar captions (`.vtt`), and an optional offline interactive NLE pacing heartbeat HTML visualizer (`--heartbeat`) |
 | `render.mjs`           | Contact sheets, stills, storyboards, two checks and the finished picture. Run it without arguments for help                                                                                                                                                   |
 | `render-canvas.mjs`    | Deterministic 1920×1080 Canvas2D / HTML short-film renderer (`window.renderFrame(t)`) with optional `--cinema-plan` (`window.__CINEMA_TIMELINE__`) injection, `yuv420p` TV-range H.264 encoding, optional stereo AAC audio muxing, and a Canvas-composited 12-frame blind-critic contact sheet (no `ffmpeg` `drawtext` required) |
 | `critic.md`            | The brief for a first-time viewer. See [the critic](#the-critic). `critic-board.md` is the one for a character or 3D storyboard; `critic-graphic.md` is the blind graphic-design rubric for non-character business, tech and strategy talks                   |
@@ -122,6 +123,25 @@ npm run render:canvas -- projects/NAME/film.html \
 ```
 
 `render-canvas.mjs` injects the compiled J/L-cut boundaries into `window.__CINEMA_TIMELINE__`, pipes frames to `ffmpeg` with `-vf format=yuv420p -color_range tv -crf 20` (avoiding `yuvj420p` bloat and ensuring QuickTime/browser compatibility), and composites the 12-frame contact sheet with crisp timestamp badges directly in HTML Canvas so it never depends on `ffmpeg` having `libfreetype`/`drawtext`. Run at least one blind-critic pass on `--sheet` and one repair round before final delivery.
+
+## Jo-Ha-Kyū Pacing & Selective "Signal-in-the-Void" *Ma* (`johakyu-pacing.mjs`)
+
+For narrative keynotes, post-incident reflections, and conceptual reveals that benefit from macro breathing room rather than uniform beat-to-beat pacing, compile a **Jo-Ha-Kyū (序破急)** envelope with selective **Ma (間)** silence:
+
+- **Three-phase macro rhythm:** **Jo** (unhurried orientation, ~25–30% share, grounded WPM) → **Ha** (progressive development & accelerating cadence, ~45–50% share) → **Kyū** (decisive convergence, earned Ma stillness, and quiet synthesis).
+- **Selective "Signal-in-the-Void" budget (`--ma-budget`, default `2`, cap `1–2`):** Reserve dedicated Ma void/silence beats for **1–2 earned turning points** per story (e.g., the core reveal or pivotal signal). Overusing Ma across `> 2` beats is flagged and capped so empty space stays memorable rather than repetitive.
+- **Anti-monotony variety checker:** Flags runs of `>= 3` consecutive beats sharing the same spatial template, density tier, or pacing pattern so Jo → Ha → Kyū breathes visually and the Signal-in-the-Void beat lands with contrast.
+- **Silence-engineering guardrails:**
+  - **Visual Ma ceiling:** `1.3–1.6s` — always paired with living visual micro-drift metadata (`scaleDeltaPerSec`, `driftPxPerSec`, `minLumaMadPerStep`) so viewers never suspect playback froze.
+  - **Audio-only Ma ceiling:** `0.9–1.2s` — pass `--medium audio-only` (or `deliver-audio.mjs --pacing johakyu`) for podcast / eyes-off-screen rooms.
+  - **No hard digital mute (`-120 dBFS` cliff):** Maintain a soft harmonic / room-tone decay floor (`-42` to `-36 dBFS`) and enforce two-pass `--linear-loudnorm` so dynamic AGC never pumps silence up.
+
+```sh
+npm run cinema:pacing -- --self-test
+npm run cinema:pacing -- --plan projects/NAME/story.json --out build/NAME/johakyu.json --strict
+npm run cinema:cut -- --plan projects/NAME/story.json --pacing johakyu --ma-budget 2 --out build/NAME/timeline.json
+python3 production/kit/foley.py --ma-windows build/NAME/timeline.json --in build/NAME/mix.wav --out build/NAME/master.wav
+```
 
 ## Cinematic Data Choreography (`story-charts.js`)
 

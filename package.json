@@ -19,6 +19,7 @@
     "color:script": "node production/kit/color-script.mjs",
     "cinema:lint": "node production/kit/shot-grammar.mjs",
     "cinema:cut": "node production/kit/cinema-cut.mjs",
+    "cinema:pacing": "node production/kit/johakyu-pacing.mjs",
     "render:canvas": "node production/kit/render-canvas.mjs",
     "rehearsal:xray": "uv run --with numpy,scipy python rehearsal/xray.py",
     "rehearsal:physics": "uv run --with numpy,scipy,pillow python rehearsal/eye-physics.py",

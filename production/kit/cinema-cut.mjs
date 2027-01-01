@@ -11,6 +11,12 @@ import {
   mergeTiming,
   recommendCutForBoundary,
 } from "./shot-grammar.mjs";
+import {
+  DEFAULT_MA_BUDGET,
+  MAX_MA_BUDGET,
+  compileJoHaKyuTimeline,
+  normalizeMedium,
+} from "./johakyu-pacing.mjs";
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -74,6 +80,13 @@ Options:
                            (also accepted as first positional argument)
   --timing <file.json>     Optional voice timing.json with sentence/word timings
   --mode <cinema|baseline> Editorial mode (default: cinema)
+  --pacing <default|johakyu>
+                           Optional macro pacing profile: 'johakyu' applies Jo-Ha-Kyū
+                           tempo curves and selective Signal-in-the-Void Ma turning points
+  --ma-budget <1|2>        Max earned Ma turning points when --pacing johakyu (default: 2)
+  --ma-duration <sec>      Target Ma pause duration (visual: 1.3-1.6s, audio-only: 0.9-1.2s)
+  --medium <visual|audio-only>
+                           Delivery medium for Ma ceilings when --pacing johakyu (default: visual)
   --fps <number>           Timeline frame rate (default: 30)
   --out <timeline.json>    Output compiled cinema timeline JSON
                            (auto-emits sibling <name>.vtt unless --vtt or --no-vtt)
@@ -330,7 +343,37 @@ export function findCutAnchor(prev, curr, desiredType, { minAbs, maxAbs, fallbac
  */
 export function compileCinemaTimeline(storyboard, timing = null, opts = {}) {
   const mode = opts.mode === "baseline" ? "baseline" : "cinema";
-  const baseBeats = mergeTiming(storyboard, timing);
+  const pacing = opts.pacing === "johakyu" ? "johakyu" : null;
+
+  let jhk = null;
+  let effectiveStoryboard = storyboard;
+  if (pacing === "johakyu" && mode !== "baseline") {
+    jhk = compileJoHaKyuTimeline(storyboard, timing, {
+      mode: "johakyu",
+      fps: opts.fps,
+      maBudget: opts.maBudget ?? DEFAULT_MA_BUDGET,
+      maDurationSec: opts.maDurationSec ?? null,
+      medium: opts.medium || "visual",
+    });
+    if (!timing) {
+      effectiveStoryboard = {
+        ...storyboard,
+        beats: (storyboard.beats || []).map((rb, idx) => {
+          const jb = jhk.beats[idx];
+          if (!jb) return rb;
+          return {
+            ...rb,
+            seconds: jb.audioDuration,
+            pause: jb.pause,
+            motionEnergy: rb.motionEnergy ?? jb.motionEnergy,
+            visualDensity: rb.visualDensity ?? jb.visualDensity,
+          };
+        }),
+      };
+    }
+  }
+
+  const baseBeats = mergeTiming(effectiveStoryboard, timing);
   if (baseBeats.length < 2) {
     throw new Error("Cinema timeline compiler requires at least 2 beats.");
   }
@@ -478,6 +521,22 @@ export function compileCinemaTimeline(storyboard, timing = null, opts = {}) {
     const effectiveVisualDensity =
       mode === "baseline" ? 0.72 : b.visualDensity;
 
+    const jb = jhk ? jhk.beats[i] : null;
+    const johakyuFields = jb
+      ? {
+          movement: jb.movement,
+          movementKanji: jb.movementKanji,
+          isMaAnchor: jb.isMaAnchor,
+          speed: jb.speed,
+          targetWpm: jb.targetWpm,
+          layoutTemplate: jb.layoutTemplate,
+          densityTier: jb.densityTier,
+          pacingPattern: jb.pacingPattern,
+          ...(jb.maWindow ? { maWindow: jb.maWindow } : {}),
+          ...(jb.visualDrift ? { visualDrift: jb.visualDrift } : {}),
+        }
+      : {};
+
     return {
       ...b,
       shotScale: effectiveScale,
@@ -503,6 +562,7 @@ export function compileCinemaTimeline(storyboard, timing = null, opts = {}) {
       minLabelPx: rawBeat.minLabelPx || undefined,
       typography: rawBeat.typography || undefined,
       visualPayload: rawBeat.visualPayload || {},
+      ...johakyuFields,
     };
   });
 
@@ -534,12 +594,15 @@ export function compileCinemaTimeline(storyboard, timing = null, opts = {}) {
       depth: 0.1,
     }));
 
+  const maWindows = jhk ? jhk.scoreCues.maWindows : undefined;
+
   return {
     schemaVersion: "storysmith-cinema-timeline/v1",
     title: storyboard.title || "Untitled Story",
     subtitle: storyboard.subtitle || "",
     look: storyboard.look || "obsidian",
     mode,
+    ...(jhk ? { pacing: "johakyu" } : {}),
     fps: Number(opts.fps || 30),
     width: Number(opts.width || 1920),
     height: Number(opts.height || 1080),
@@ -551,8 +614,22 @@ export function compileCinemaTimeline(storyboard, timing = null, opts = {}) {
       theme: storyboard.look || "obsidian",
       duck: 0.58,
       hushWindows,
+      ...(maWindows ? { maWindows } : {}),
       loudnorm: LOUDNORM_SPEC,
     },
+    ...(jhk
+      ? {
+          johakyu: {
+            medium: jhk.medium,
+            movementShares: jhk.movementShares,
+            pacingSummary: jhk.pacingSummary,
+            maPolicy: jhk.maPolicy,
+            antiRepetition: jhk.antiRepetition,
+            maEvent: jhk.maEvent,
+            maEvents: jhk.maEvents,
+          },
+        }
+      : {}),
     heartbeat,
   };
 }
@@ -1053,6 +1130,10 @@ export function parseArgs(argv) {
     plan: null,
     timing: null,
     mode: "cinema",
+    pacing: null,
+    maBudget: DEFAULT_MA_BUDGET,
+    maDurationSec: null,
+    medium: "visual",
     fps: 30,
     out: null,
     vtt: null,
@@ -1084,6 +1165,28 @@ export function parseArgs(argv) {
         throw new Error("--mode must be 'cinema' or 'baseline'");
       }
       opts.mode = m;
+    } else if (a === "--pacing") {
+      const p = nextValue(a, i++);
+      if (p !== "default" && p !== "johakyu") {
+        throw new Error("--pacing must be 'default' or 'johakyu'");
+      }
+      opts.pacing = p === "johakyu" ? "johakyu" : null;
+    } else if (a === "--ma-budget") {
+      const b = Number(nextValue(a, i++));
+      if (!Number.isInteger(b) || b < 1 || b > MAX_MA_BUDGET) {
+        throw new Error(`--ma-budget must be an integer between 1 and ${MAX_MA_BUDGET}`);
+      }
+      opts.maBudget = b;
+    } else if (a === "--ma-duration") {
+      const d = Number(nextValue(a, i++));
+      if (!Number.isFinite(d) || d <= 0) {
+        throw new Error("--ma-duration must be a positive number");
+      }
+      opts.maDurationSec = d;
+    } else if (a === "--medium") {
+      const med = nextValue(a, i++);
+      normalizeMedium(med);
+      opts.medium = med;
     } else if (a === "--fps") {
       const f = Number(nextValue(a, i++));
       if (!Number.isFinite(f) || f <= 0) {
@@ -1285,6 +1388,10 @@ if (isDirectRun) {
       : null;
     const compiled = compileCinemaTimeline(storyboard, timing, {
       mode: opts.mode,
+      pacing: opts.pacing,
+      maBudget: opts.maBudget,
+      maDurationSec: opts.maDurationSec,
+      medium: opts.medium,
       fps: opts.fps,
     });
 

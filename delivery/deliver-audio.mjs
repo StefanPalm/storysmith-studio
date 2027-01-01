@@ -8,6 +8,11 @@ import { spawnSync } from "node:child_process";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check } from "../skills/story-architecture/scripts/check.mjs";
+import {
+  DEFAULT_MA_BUDGET,
+  MAX_MA_BUDGET,
+  compileJoHaKyuTimeline,
+} from "../production/kit/johakyu-pacing.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const VALID_LOOKS = ["obsidian", "editorial", "swiss", "studio"];
@@ -49,6 +54,8 @@ export function parseArgs(argv) {
     track: null,
     workDir: null,
     bitrate: "192k",
+    pacing: null,
+    maBudget: DEFAULT_MA_BUDGET,
     help: false,
   };
   const positional = [];
@@ -72,6 +79,18 @@ export function parseArgs(argv) {
       opts.workDir = argv[++i];
     } else if (arg === "--bitrate") {
       opts.bitrate = argv[++i];
+    } else if (arg === "--pacing") {
+      const p = argv[++i];
+      if (p !== "default" && p !== "johakyu") {
+        throw new Error(`Invalid --pacing "${p}". Expected "default" or "johakyu"`);
+      }
+      opts.pacing = p === "johakyu" ? "johakyu" : null;
+    } else if (arg === "--ma-budget") {
+      const b = Number(argv[++i]);
+      if (!Number.isInteger(b) || b < 1 || b > MAX_MA_BUDGET) {
+        throw new Error(`Invalid --ma-budget "${b}". Expected integer 1..${MAX_MA_BUDGET}`);
+      }
+      opts.maBudget = b;
     } else if (arg === "-h" || arg === "--help") {
       opts.help = true;
     } else if (!arg.startsWith("-")) {
@@ -115,6 +134,8 @@ Options:
   --track <track.wav>       Reuse existing narration track.wav (requires --timing)
   --work-dir <dir>          Directory for intermediate WAV/timing files (default: beside output)
   --bitrate <rate>          Output audio bitrate (default: 192k)
+  --pacing <default|johakyu> Optional Jo-Ha-Kyū pacing (enforces 0.9-1.2s audio-only Ma ceiling)
+  --ma-budget <1|2>         Max earned Ma turning points with --pacing johakyu (default: 2)
   -h, --help                Show this help message`);
 }
 
@@ -253,6 +274,26 @@ export function inferDefaultCues(story, timing = null, opts = {}) {
       beat: entries[turnIdx + 1].id,
       intervalSec: 1.15,
     };
+  }
+
+  if (opts.pacing === "johakyu" && n >= 3) {
+    const jhk = compileJoHaKyuTimeline(story, timing, {
+      mode: "johakyu",
+      medium: "audio-only",
+      maBudget: opts.maBudget ?? DEFAULT_MA_BUDGET,
+    });
+    cues.pacing = "johakyu";
+    cues.medium = "audio-only";
+    cues.linearLoudnorm = jhk.loudnorm;
+    cues.maPolicy = jhk.maPolicy;
+    cues.maWindows = jhk.scoreCues.maWindows;
+    if (jhk.maEvent) {
+      cues.hushBefore = {
+        beat: jhk.maEvent.beforeBeatId || turnEntry.id,
+        leadSec: Number(Math.min(1.2, Math.max(0.9, jhk.maEvent.durationSec)).toFixed(2)),
+        depth: 0.1,
+      };
+    }
   }
   return cues;
 }
@@ -433,7 +474,11 @@ export function deliverAudio(argv) {
   // Step 2: Declarative Look-Kit sonic score (-16.0 LUFS stereo master WAV)
   let cuesPath = opts.cues ? resolve(opts.cues) : null;
   if (!cuesPath) {
-    const inferred = inferDefaultCues(story, timing, { look });
+    const inferred = inferDefaultCues(story, timing, {
+      look,
+      pacing: opts.pacing,
+      maBudget: opts.maBudget,
+    });
     cuesPath = join(workDir, "cues.inferred.json");
     fs.writeFileSync(cuesPath, JSON.stringify(inferred, null, 2) + "\n", "utf8");
   }

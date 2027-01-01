@@ -51,6 +51,18 @@ import {
   runSelfTest as runCinemaCutSelfTest,
 } from "./production/kit/cinema-cut.mjs";
 import {
+  MA_SILENCE_LIMITS,
+  ROOM_TONE_FLOOR_DBFS,
+  DEFAULT_MA_BUDGET,
+  compileJoHaKyuTimeline,
+  auditMaSilence,
+  auditMaBudget,
+  auditVariety,
+  parseArgs as parseJoHaKyuArgs,
+  buildSelfTestStory as buildJoHaKyuSelfTestStory,
+  runSelfTest as runJoHaKyuSelfTest,
+} from "./production/kit/johakyu-pacing.mjs";
+import {
   scanCorpus,
   formatLedgerMarkdown,
   parseArgs as parseMineCorpusArgs,
@@ -3750,6 +3762,284 @@ Image.fromarray(mod._make_synthetic_test_frames()["staged_silhouette"]).save(sys
     assert.equal(compReport.beats[0].composition.liubai.visualQuietGrade, "PASS");
     assert(compReport.summary.composition.mean_silhouette_score >= 85);
     assert(compReport.summary.composition.mean_liubai_score >= 60);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("johakyu-pacing.mjs: self-test, Jo-Ha-Kyū curves, visual/audio-only Ma ceilings, anti-monotony, and Ma budget guard", () => {
+  const selfRes = runJoHaKyuSelfTest();
+  assert.equal(selfRes.passed, true);
+  assert(selfRes.assertions >= 15);
+
+  const cliOut = execFileSync("node", ["production/kit/johakyu-pacing.mjs", "--self-test"], {
+    encoding: "utf8",
+  });
+  assert(cliOut.includes("--self-test PASSED"));
+
+  const story = buildJoHaKyuSelfTestStory();
+  const visual = compileJoHaKyuTimeline(story, null, {
+    mode: "johakyu",
+    medium: "visual",
+    maDurationSec: 1.45,
+    maBudget: DEFAULT_MA_BUDGET,
+  });
+  assert(visual.movementShares.JO >= 0.2 && visual.movementShares.JO <= 0.35);
+  assert(visual.movementShares.HA >= 0.4);
+  assert(visual.pacingSummary.avgWpmByMovement.HA > visual.pacingSummary.avgWpmByMovement.JO + 15);
+  assert(visual.maEvent.durationSec >= MA_SILENCE_LIMITS.visual.minSec);
+  assert(visual.maEvent.durationSec <= MA_SILENCE_LIMITS.visual.maxSec);
+  assert.equal(visual.maEvent.visualDrift.required, true);
+  assert(visual.maEvent.visualDrift.scaleDeltaPerSec > 0);
+  assert(
+    visual.maEvent.acousticDecay.roomToneDbfs >= ROOM_TONE_FLOOR_DBFS.minDbfs &&
+      visual.maEvent.acousticDecay.roomToneDbfs <= ROOM_TONE_FLOOR_DBFS.maxDbfs,
+  );
+  assert.equal(visual.loudnorm.foleyFlag, "--linear-loudnorm");
+  assert.equal(visual.antiRepetition.passed, true);
+
+  // Audio-only Ma ceiling (0.9-1.2s)
+  const audioOnly = compileJoHaKyuTimeline(story, null, {
+    mode: "johakyu",
+    medium: "audio-only",
+    maDurationSec: 1.5, // exceeds 1.2s -> clamped to audio-only ceiling
+  });
+  assert.equal(audioOnly.maPolicy.maDurationClamped, true);
+  assert(audioOnly.maEvent.durationSec >= MA_SILENCE_LIMITS.audioOnly.minSec);
+  assert(audioOnly.maEvent.durationSec <= MA_SILENCE_LIMITS.audioOnly.maxSec);
+  assert.equal(audioOnly.maEvent.visualDrift, null);
+  assert.equal(audioOnly.maEvent.audit.verdict, "RESONANT_MA");
+
+  // Hard digital mute (-120 dBFS), AGC, and ceiling violations caught by auditMaSilence
+  const digitalMute = auditMaSilence({
+    durationSec: 1.45,
+    medium: "visual",
+    hasAcousticDecay: false,
+    roomToneDbfs: -120.0,
+    linearLoudnorm: false,
+    hasVisualDrift: false,
+  });
+  assert.equal(digitalMute.verdict, "DEAD_AIR_RISK");
+  assert.equal(digitalMute.hardDigitalMute, true);
+  assert(digitalMute.issues.some((i) => i.code === "HARD_DIGITAL_MUTE"));
+  assert(digitalMute.issues.some((i) => i.code === "LINEAR_LOUDNORM_REQUIRED"));
+  assert(digitalMute.issues.some((i) => i.code === "MISSING_VISUAL_MICRO_DRIFT"));
+
+  const audioTooLong = auditMaSilence({
+    durationSec: 1.45,
+    medium: "audio-only",
+    hasAcousticDecay: true,
+    roomToneDbfs: -39.0,
+    linearLoudnorm: true,
+  });
+  assert(audioTooLong.issues.some((i) => i.code === "MA_EXCEEDS_CEILING"));
+
+  // Anti-monotony checker flags >= 3 consecutive identical beats
+  const monotone = auditVariety([
+    { id: "m1", layoutTemplate: "card_grid", densityTier: "dense", speed: 1.0, pause: 0.35 },
+    { id: "m2", layoutTemplate: "card_grid", densityTier: "dense", speed: 1.0, pause: 0.35 },
+    { id: "m3", layoutTemplate: "card_grid", densityTier: "dense", speed: 1.0, pause: 0.35 },
+    { id: "m4", layoutTemplate: "signal_in_void", densityTier: "sparse", speed: 0.9, pause: 1.45 },
+  ]);
+  assert.equal(monotone.passed, false);
+  assert(monotone.violations.some((v) => v.code === "SPATIAL_TEMPLATE_RUN" && v.runLength === 3));
+  assert(monotone.violations.some((v) => v.code === "DENSITY_TIER_RUN" && v.runLength === 3));
+  assert(monotone.violations.some((v) => v.code === "PACING_PATTERN_RUN" && v.runLength === 3));
+
+  // Ma budget flags > 2 Ma beats and caps active turning points to budget
+  const overused = {
+    ...story,
+    beats: story.beats.map((b, idx) => ({ ...b, maAfter: idx < 3 })),
+  };
+  const directBudget = auditMaBudget(overused.beats, { maxMaBeats: 2 });
+  assert.equal(directBudget.passed, false);
+  assert.equal(directBudget.overBudget, true);
+  assert(directBudget.issues.some((i) => i.code === "MA_OVERUSE"));
+
+  const compiledOverused = compileJoHaKyuTimeline(overused, null, { mode: "johakyu", maBudget: 2 });
+  assert.equal(compiledOverused.antiRepetition.maBudget.overBudget, true);
+  assert.equal(compiledOverused.antiRepetition.maBudget.passed, false);
+  assert.equal(compiledOverused.maEvents.length, 2);
+
+  // CLI argument parsing
+  const parsed = parseJoHaKyuArgs([
+    "--plan",
+    "story.json",
+    "--medium",
+    "audio-only",
+    "--ma-budget",
+    "1",
+    "--ma-duration",
+    "1.1",
+    "--strict",
+  ]);
+  assert.equal(parsed.medium, "audio-only");
+  assert.equal(parsed.maBudget, 1);
+  assert.equal(parsed.maDurationSec, 1.1);
+  assert.equal(parsed.strict, true);
+  assert.throws(() => parseJoHaKyuArgs(["--ma-budget", "3"]), /1 and 2/);
+});
+
+test("cinema-cut.mjs --pacing johakyu and deliver-audio.mjs --pacing johakyu preserve defaults and emit selective Ma metadata", () => {
+  const plan = buildCinemaCutSelfTestPlan();
+
+  // Default behavior (without --pacing) remains 100% backward compatible
+  const defaultTl = compileCinemaTimeline(plan, null, { mode: "cinema", fps: 30 });
+  assert.equal(defaultTl.pacing, undefined);
+  assert.equal(defaultTl.johakyu, undefined);
+  assert.equal(defaultTl.soundSpec.maWindows, undefined);
+  assert.equal(defaultTl.heartbeat.summary.healthScore, 100);
+
+  // --pacing johakyu applies Jo-Ha-Kyū timing, selective Ma markers, and living visual micro-drift
+  const parsedCut = parseCinemaCutArgs([
+    "--plan",
+    "story.json",
+    "--pacing",
+    "johakyu",
+    "--ma-budget",
+    "2",
+    "--ma-duration",
+    "1.45",
+  ]);
+  assert.equal(parsedCut.pacing, "johakyu");
+  assert.equal(parsedCut.maBudget, 2);
+  assert.equal(parsedCut.maDurationSec, 1.45);
+
+  const jhkTl = compileCinemaTimeline(plan, null, {
+    mode: "cinema",
+    pacing: "johakyu",
+    maBudget: 2,
+    maDurationSec: 1.45,
+    fps: 30,
+  });
+  assert.equal(jhkTl.pacing, "johakyu");
+  assert(jhkTl.johakyu.movementShares.JO > 0);
+  assert(jhkTl.johakyu.movementShares.HA > 0);
+  assert(jhkTl.johakyu.movementShares.KYU > 0);
+  assert(jhkTl.soundSpec.maWindows.length >= 1 && jhkTl.soundSpec.maWindows.length <= 2);
+  assert.equal(jhkTl.soundSpec.loudnorm.foleyFlag, "--linear-loudnorm");
+  const maBeat = jhkTl.beats.find((b) => b.isMaAnchor);
+  assert(maBeat, "Expected a selective Ma anchor beat in --pacing johakyu timeline");
+  assert(maBeat.maWindow && maBeat.maWindow.durationSec >= 1.3 && maBeat.maWindow.durationSec <= 1.6);
+  assert(maBeat.visualDrift && maBeat.visualDrift.required === true);
+
+  // deliver-audio.mjs --pacing johakyu uses 0.9-1.2s audio-only Ma ceiling
+  const audioArgs = parseDeliverAudioArgs(["story.json", "--pacing", "johakyu", "--ma-budget", "1"]);
+  assert.equal(audioArgs.pacing, "johakyu");
+  assert.equal(audioArgs.maBudget, 1);
+  const audioStory = buildJoHaKyuSelfTestStory();
+  const defaultAudioCues = inferDefaultCues(audioStory, null, { look: "editorial" });
+  assert.equal(defaultAudioCues.pacing, undefined);
+  const jhkAudioCues = inferDefaultCues(audioStory, null, {
+    look: "editorial",
+    pacing: "johakyu",
+    maBudget: 1,
+  });
+  assert.equal(jhkAudioCues.pacing, "johakyu");
+  assert.equal(jhkAudioCues.medium, "audio-only");
+  assert.equal(jhkAudioCues.linearLoudnorm.foleyFlag, "--linear-loudnorm");
+  assert(jhkAudioCues.hushBefore.leadSec >= 0.9 && jhkAudioCues.hushBefore.leadSec <= 1.2);
+  assert.equal(jhkAudioCues.maWindows.length, 1);
+});
+
+test("foley.py Ma-window validation enforces --linear-loudnorm and prevents hard digital mute cliffs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storysmith-foley-ma-"));
+  try {
+    const timelinePath = path.join(tmp, "johakyu-timeline.json");
+    const jhk = compileJoHaKyuTimeline(buildJoHaKyuSelfTestStory(), null, {
+      mode: "johakyu",
+      medium: "visual",
+      maDurationSec: 1.45,
+    });
+    const { voiceReadyStory, ...timelinePayload } = jhk;
+    fs.writeFileSync(timelinePath, JSON.stringify(timelinePayload, null, 2));
+
+    // 1. CLI --ma-windows --validate-ma-only passes cleanly on compiled Jo-Ha-Kyū timeline
+    const cliValidation = JSON.parse(
+      execFileSync(
+        "python3",
+        ["production/kit/foley.py", "--ma-windows", timelinePath, "--validate-ma-only", "--json"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(cliValidation.ok, true);
+    assert.equal(cliValidation.linear_loudnorm_enforced, true);
+    assert.equal(cliValidation.window_count, 1);
+
+    // 2. Python unit verification: reject AGC & -120 dBFS mute, and lift hard-zero WAV gap to -42..-36 dBFS
+    const pyOut = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `
+import array, json, math, sys, wave
+from pathlib import Path
+sys.path.insert(0, "production/kit")
+import foley
+
+tmp = Path(sys.argv[1])
+tl_path = Path(sys.argv[2])
+windows = foley.extract_ma_windows(tl_path)
+
+bad_agc = foley.validate_ma_windows(windows, medium="visual", linear_loudnorm=False)
+bad_mute = foley.validate_ma_windows(
+    [{"startSec": 1.0, "endSec": 2.45, "durationSec": 1.45, "roomToneDbfs": -120.0}],
+    medium="visual",
+    linear_loudnorm=True,
+)
+bad_audio_dur = foley.validate_ma_windows(
+    [{"startSec": 1.0, "endSec": 2.45, "durationSec": 1.45, "roomToneDbfs": -39.0}],
+    medium="audio-only",
+    linear_loudnorm=True,
+)
+
+# Synthesize a tiny 3s 48kHz stereo PCM16 WAV containing a hard digital-zero gap at 0.80..2.25s
+sr = 48000
+n = 3 * sr
+samples = array.array("h", [0] * (n * 2))
+for i in range(n):
+    t = i / sr
+    if t < 0.80 or t >= 2.25:
+        v = int(round(0.25 * 32767 * math.sin(2.0 * math.pi * 220.0 * t)))
+        samples[2 * i] = v
+        samples[2 * i + 1] = v
+src_wav = tmp / "digital-mute.wav"
+dst_wav = tmp / "warm-ma.wav"
+with wave.open(str(src_wav), "wb") as wf:
+    wf.setnchannels(2)
+    wf.setsampwidth(2)
+    wf.setframerate(sr)
+    wf.writeframes(samples.tobytes())
+
+ma_res = foley.apply_ma_windows_to_wav(
+    src_wav,
+    dst_wav,
+    [{"afterBeatId": "b5-kyu-signal", "startSec": 0.80, "endSec": 2.25, "durationSec": 1.45, "roomToneDbfs": -39.0}],
+    room_tone_dbfs=-39.0,
+)
+print(json.dumps({
+    "bad_agc_codes": [i["code"] for i in bad_agc["issues"]],
+    "bad_mute_codes": [i["code"] for i in bad_mute["issues"]],
+    "bad_audio_dur_codes": [i["code"] for i in bad_audio_dur["issues"]],
+    "ma_res": ma_res,
+}))
+`,
+          tmp,
+          timelinePath,
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert(pyOut.bad_agc_codes.includes("LINEAR_LOUDNORM_REQUIRED"));
+    assert(pyOut.bad_mute_codes.includes("HARD_DIGITAL_MUTE"));
+    assert(pyOut.bad_audio_dur_codes.includes("MA_DURATION_OUT_OF_RANGE"));
+    assert.equal(pyOut.ma_res.hard_mute_prevented, true);
+    assert.equal(pyOut.ma_res.linear_loudnorm_enforced, true);
+    const w0 = pyOut.ma_res.windows[0];
+    assert.equal(w0.beforeRmsDbfs, -120);
+    assert(w0.afterRmsDbfs >= -42 && w0.afterRmsDbfs <= -36, `Expected -42..-36 dBFS, got ${w0.afterRmsDbfs}`);
+    assert(w0.lateRmsDbfs > -90, `Expected late Ma floor above digital mute cliff, got ${w0.lateRmsDbfs}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
