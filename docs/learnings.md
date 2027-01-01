@@ -132,3 +132,42 @@ This document records *why* StorySmith’s core coaching, visual, verification, 
   - Synthesizes all 5 Studio modalities (`lookKit`, `stage3d`, `cssVars`, `pptxPalette`, `sonicRecipe`) from 2 brand hex colors and 3 mood knobs (`surface: light|dark`, `tone: technical|editorial|warm|bold`, `density: airy|structured`).
   - Mathematically verifies contrast and color-vision safety in OkLCH against APCA (`SAPC 0.0.98G-4g`), WCAG 2.1, and Machado (2009) Deuteranopia separation, guarded by a 5-case hostile-color `--stress-test` suite.
 - **Preserve:** Keep all 4 built-in Look-Kits (`obsidian`, `editorial`, `swiss`, `studio`) intact and backwards-compatible, and prohibit `look.id ===` visual-logic branching in chart and delivery renderers so forged themes work seamlessly across charts, films, decks, and Room 6 Live Stage Decks.
+
+---
+
+## 16. Brand-Aware Pixar Color Scripts & Per-Beat Perceptual Contrast (v4 — Lab 16)
+
+- **Observation:** Static palettes flattened emotional progression across a 60–90s film, yet naive HSL or polar-hue beat shifts drifted corporate brand colors off-spec, muddy-shifted midpoints, or silently broke APCA/WCAG contrast and Deuteranopia separation on crisis beats.
+- **Decision:** Promote a zero-dependency **Pixar Color Script engine** (`production/kit/color-script.mjs`, `npm run color:script`) wired optionally into `look-kit.js`, `theme-forge.mjs`, and `render-canvas.mjs`:
+  - Interpolates beat atmosphere in **Cartesian OkLab `(a, b)`** rather than polar hue so transitions stay perceptually smooth and never cross unintended mud zones.
+  - Solves per-beat **APCA, WCAG 2.1, and Deuteranopia** legibility on every generated state and enforces `>= 60°` hue separation between crimson-crisis tension and daylight-resolution beats.
+  - Applies **brand-aware intensity defaults**: **Executive (`0.55`)** for unbranded stories and **Static (`0.0`)** when corporate brand-locked so rigid brand palettes never silently drift.
+- **Preserve:** Never shift a brand-locked palette away from `0.0` unless explicitly opted in, and never bypass per-beat APCA/WCAG/Deuteranopia verification.
+
+## 17. Internal Silhouette Staging QA Gate & Restrained Living Motion (v4 — Lab 17)
+
+- **Observation:** Exposing raw black-and-white silhouette diagnostics directly to presenters added cognitive clutter, while cartoon-style squash-and-stretch or bouncy spring easing undercut credibility in executive rooms.
+- **Decision:**
+  - Add an **internal Silhouette Staging QA gate** (`rehearsal/silhouette-check.py`, `npm run rehearsal:silhouette`) hidden from end-users by default under progressive disclosure (concise summary + JSON by default; B&W silhouette plates/atlas only on explicit request). Uses 2.5% perimeter-ring ground detection, `rx=2, ry=1` kerning coalescing, merged/overlapping foreground blob detection, and trapped low-luminance text detection inside saturated fills.
+  - Ship a **restrained Living Motion kit** (`production/kit/living-motion.js`) defaulting to the **`executive`** preset (`<= 2%` micro-settle overshoot, **`0` secondary bounces**, `<= 4` concurrent movers enforced by `motionBudgetGuard`, `65–85ms` `staggerWave`, and `arcInterpolate`), keeping `cinema` (`<= 6%` clamp) strictly opt-in.
+- **Preserve:** Keep silhouette plates backstage by default so presenters see actionable fixes rather than raw diagnostic art, and keep `executive` (`0` bounces) as the default motion preset.
+
+## 18. Kishōtenketsu Spines, Evidence-Driven Spine Router & Causality Linter (v4 — Lab 18)
+
+- **Observation:** Flat chronological *"And-Then"* status decks passed structural and cross-modal coherence (`check.mjs --coherence --strict`) with zero errors while leaving rooms disengaged (`0/100` propulsion). Meanwhile, defaulting every talk to Western conflict/crisis framing actively backfired in blind room trials when current system owners sat at the table—dropping Psychological Safety to `3/10`—whereas pure exploratory Kishōtenketsu lost on Actionability (`7/10` vs. `9/10`) in an urgent CFO turnaround room.
+- **Decision:** Promote **Kishōtenketsu** and a zero-dependency **Causality & Spine Linter** (`skills/story-architecture/scripts/check-causality.mjs`, `npm run check:causality`, and opt-in `check.mjs --causality`) across three first-class spines routed strictly by **evidence topology, owner presence, and decision mandate** (never cultural stereotypes):
+  - **`western`:** Pixar's *"Because of That / Therefore / But"* causal chain for acute turnarounds, breaches, or competing-resource conflicts; blocks flat *"And-Then"* status chains.
+  - **`kishotenketsu`:** Classical conflict-free 4-act arc (**Ki** establish world → **Shō** deepen earnest craft without blame → **Ten** genuine orthogonal perspective shift / juxtaposition, zero fake crisis → **Ketsu** synthesis bridging Ki + Ten) for research discoveries, behavioral surprises, architecture shifts, and blameless postmortems with system owners in the room.
+  - **`kishotenketsu-decisive`:** The Lab 18 executive hybrid (**Kishōtenketsu + Decisive Ketsu**) for funding/steering rooms—preserves high-trust conflict-free reframing across `Ki → Shō → Ten` while requiring an explicit stop/fund, budget, or actionable decision ask in `Ketsu`.
+  - **Pronoun Coreference Guardrail:** Lexical Ketsu stem-bridging **warns by default** and **errors only on `--strict`** so natural spoken pronoun coreference (as in *Three calls*) never triggers false-positive failures.
+- **Preserve:** Keep `spineMode` and `beat.phase` optional and additive, keep `--causality` opt-in on `check.mjs` so existing v1–v3 invocations remain 100% backwards-compatible, and never route spines using cultural or regional stereotypes.
+
+## 19. Internal Liúbái Composition Gate, Jo-Ha-Kyū Macro Pacing & Selective Signal-in-the-Void Ma (v4 — Lab 19)
+
+- **Observation:** Simple pixel-ratio whitespace checks couldn't distinguish calm, unified negative space from fragmented boxed-card layouts—or from empty anchorless slides—while scattering long silent pauses after every beat broke narrative momentum and let dynamic audio compression pump silence into audible noise cliffs.
+- **Decision:**
+  - Add an **internal Liúbái composition gate** (`rehearsal/liubai-metric.py`, `npm run rehearsal:liubai`, wired optionally via `rehearsal/eye-physics.py --with-composition`) measuring `largestContiguousVoidRatio` in CIE `L*a*b*` to separate unified breathing space from boxed-card clutter, paired with a **`BARREN`** anchorless-frame guard.
+  - Promote **Jo-Ha-Kyū macro pacing** and **selective Signal-in-the-Void Ma** (`production/kit/johakyu-pacing.mjs`, `npm run cinema:pacing`, wired optionally into `cinema-cut.mjs --pacing johakyu` and `deliver-audio.mjs --pacing johakyu`) plus Ma window processing in `production/kit/foley.py`:
+    - Budgets only **`1–2` earned turning-point Ma windows** per piece and enforces an **anti-monotony guard** flagging `>= 3` consecutive identical spatial templates, density tiers, or pacing patterns.
+    - Enforces medium-specific Ma ceilings (**`1.3–1.6s`** with living micro-drift for visual films; **`0.9–1.2s`** for audio-only cuts), a **`-42..-36 dBFS`** soft harmonic room-tone decay floor (preventing hard digital mute cliffs), and automatic **`--linear-loudnorm`** enforcement whenever Ma windows are active.
+- **Preserve:** Keep Liúbái and Silhouette gates backstage under progressive disclosure, never turn Ma into a pause on every beat, and never allow digital-zero mute cliffs or single-pass dynamic AGC on Ma masters.

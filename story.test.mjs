@@ -20,6 +20,13 @@ import {
   runSelfTest as runDataBindingSelfTest,
 } from "./skills/story-architecture/scripts/check-data-binding.mjs";
 import {
+  auditCausality,
+  formatCausalityReport,
+  inferSpineMode,
+  recommendSpine,
+  runSelfTest as runCausalitySelfTest,
+} from "./skills/story-architecture/scripts/check-causality.mjs";
+import {
   parseArgs as parseRenderCanvasArgs,
   buildPageUrl,
   selectSheetTimestamps,
@@ -129,7 +136,7 @@ import {
   checkZeroBloat,
   renderRedteamReportHtml,
 } from "./field/redteam-report.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 const read = (path) => fs.readFileSync(path, "utf8");
 const sample = () => JSON.parse(read("launch/calls/story.json"));
 test("Three calls is a valid rehearsal draft", () => {
@@ -4040,6 +4047,251 @@ print(json.dumps({
     assert.equal(w0.beforeRmsDbfs, -120);
     assert(w0.afterRmsDbfs >= -42 && w0.afterRmsDbfs <= -36, `Expected -42..-36 dBFS, got ${w0.afterRmsDbfs}`);
     assert(w0.lateRmsDbfs > -90, `Expected late Ma floor above digital mute cliff, got ${w0.lateRmsDbfs}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// v4 Layer 4: Kishōtenketsu Spines, Causality Linter & check.mjs --causality
+// ---------------------------------------------------------------------------
+
+function makeCausalityFixture(title, spineMode, beats, extra = {}) {
+  return {
+    version: 1,
+    approved: false,
+    title,
+    ...(spineMode ? { spineMode } : {}),
+    audience: extra.audience || "Engineering leadership",
+    before: extra.before || "We should keep rewriting static wiki pages.",
+    after: extra.after || "Harvest working examples directly from live pull requests.",
+    resistance: extra.resistance || "Platform docs owners already spent three sprints on the portal.",
+    success: extra.success || "Team aligns on a six-week collector pilot.",
+    targetSeconds: 90,
+    choice: "main",
+    reason: extra.reason || "Evidence-driven spine selection.",
+    routes: [{ id: "main", opening: "Start", turn: "Turn", close: "Close", tradeoff: "Tradeoff" }],
+    sources: [{ id: "s1", locator: "metrics.csv", evidence: "Synthetic pilot metrics.", limit: "Single org sample." }],
+    open: [],
+    beats,
+  };
+}
+
+test("check-causality.mjs --self-test passes via module export and CLI", () => {
+  const suite = runCausalitySelfTest();
+  assert.equal(suite.ok, true);
+  assert.equal(suite.passed, suite.total);
+  assert(suite.total >= 10, `Expected >=10 causality self-test cases, got ${suite.total}`);
+
+  const cliOut = JSON.parse(
+    execFileSync(
+      process.execPath,
+      ["skills/story-architecture/scripts/check-causality.mjs", "--self-test", "--json"],
+      { encoding: "utf8" },
+    ),
+  );
+  assert.equal(cliOut.ok, true);
+  assert.equal(cliOut.passed, cliOut.total);
+});
+
+test("check-causality flags flat 'And-Then' decks (0/100) vs valid Western causal chains", () => {
+  const flatDeck = makeCausalityFixture("Flat Status Readout", "western", [
+    {
+      id: "f1", chapter: "Q1", cue: "Q1", visual: "Q1 numbers", delivery: "Even",
+      effect: "Report status for Q1", pause: 0.5, dependsOn: [], sources: ["s1"],
+      spoken: "First, in Q1 we migrated four hundred pages into the internal docs portal.",
+    },
+    {
+      id: "f2", chapter: "Q2", cue: "Q2", visual: "Q2 numbers", delivery: "Even",
+      effect: "Share update for Q2", pause: 0.5, dependsOn: [], sources: ["s1"],
+      spoken: "Next, in Q2 we also ran three documentation sprints and refreshed templates.",
+    },
+    {
+      id: "f3", chapter: "Q3", cue: "Q3", visual: "Q3 numbers", delivery: "Even",
+      effect: "Summarize Q3 timeline", pause: 0.5, dependsOn: [], sources: ["s1"],
+      spoken: "Additionally, in Q3 we reviewed portal dashboards and logged low senior traffic.",
+    },
+    {
+      id: "f4", chapter: "Q4", cue: "Q4", visual: "Q4 roadmap", delivery: "Even",
+      effect: "Present Q4 roadmap", pause: 0.5, dependsOn: [], sources: ["s1"],
+      spoken: "Finally, we also plan to collect feedback next quarter and update the taxonomy.",
+    },
+  ]);
+
+  const flatRes = auditCausality(flatDeck);
+  assert.equal(flatRes.ok, false);
+  assert.equal(flatRes.score, 0);
+  assert(flatRes.findings.some((f) => f.rule === "flat-and-then-chain"));
+  assert(flatRes.findings.some((f) => f.rule === "western-missing-but"));
+  assert(flatRes.findings.some((f) => f.rule === "western-missing-therefore"));
+
+  const westernChain = makeCausalityFixture("Cut Repeat Onboarding Cost", "western", [
+    {
+      id: "w1", chapter: "Baseline", cue: "Portal work", visual: "Portal overview", delivery: "Direct",
+      effect: "Establish shared investment", pause: 0.8, dependsOn: [], sources: ["s1"],
+      spoken: "We spent two quarters rebuilding our internal docs portal for self-serve answers.",
+    },
+    {
+      id: "w2", chapter: "Friction", cue: "Drop & cost", visual: "Drop curve", delivery: "Firm",
+      effect: "Expose contradiction and cost", pause: 1.0, dependsOn: ["w1"], sources: ["s1"],
+      spoken: "But senior engineer visits dropped sixty percent, and repeat setup questions drain eighteen hours a week.",
+    },
+    {
+      id: "w3", chapter: "Decision", cue: "Freeze & fund", visual: "Pilot budget", delivery: "Decisive",
+      effect: "Force clear funding decision", pause: 1.2, dependsOn: ["w2"], sources: ["s1"],
+      spoken: "Therefore, we must freeze manual wiki rewrites and fund a six-week pilot that extracts live pull-request examples.",
+    },
+  ]);
+
+  const westRes = auditCausality(westernChain, { strict: true });
+  assert.equal(westRes.ok, true);
+  assert.equal(westRes.spineMode, "western");
+  assert(westRes.geometry.butCount >= 1);
+  assert(westRes.geometry.thereforeCount >= 1);
+  assert.equal(westRes.flatTransitionCount, 0);
+});
+
+test("check-causality validates kishotenketsu, kishotenketsu-decisive, and warn-by-default Ketsu bridge", () => {
+  const baseBeats = [
+    {
+      id: "k1", phase: "ki", chapter: "Ki — Portal", cue: "Portal", visual: "Clean portal", delivery: "Calm",
+      effect: "Establish shared baseline", pause: 0.8, dependsOn: [], sources: ["s1"],
+      spoken: "Last year our platform group built a clean internal docs portal with four hundred guides.",
+    },
+    {
+      id: "k2", phase: "sho", chapter: "Sho — Craft", cue: "Three sprints", visual: "Sprint cards", delivery: "Warm",
+      effect: "Deepen earnest craft without blame", pause: 1.0, dependsOn: ["k1"], sources: ["s1"],
+      spoken: "Over two quarters we ran documentation sprints and simplified templates, yet senior visits stayed flat.",
+    },
+    {
+      id: "k3", phase: "ten", chapter: "Ten — Elsewhere", cue: "PR diffs", visual: "Live PR thread", delivery: "Curious",
+      effect: "Shift to an orthogonal vantage point", pause: 1.2, dependsOn: ["k2"], sources: ["s1"],
+      spoken: "Then someone stepped outside the portal and read pull-request reviews. Turns out senior engineers were teaching constantly by pasting live diff examples straight inside code review.",
+    },
+  ];
+
+  // 1. Valid conflict-free kishotenketsu
+  const classicKisho = makeCausalityFixture("Living Diffs", "kishotenketsu", [
+    ...baseBeats,
+    {
+      id: "k4", phase: "ketsu", chapter: "Ketsu — Bridge", cue: "One bridge", visual: "Joined flow", delivery: "Unhurried",
+      effect: "Reconcile portal and live diffs into one lens", pause: 1.4, dependsOn: ["k1", "k2", "k3"], sources: ["s1"],
+      spoken: "Seen together, both truths point to one quiet move: connect the docs portal directly to living pull-request diff examples through a small experiment.",
+    },
+  ]);
+  const classicRes = auditCausality(classicKisho, { strict: true });
+  assert.equal(classicRes.ok, true);
+  assert.equal(classicRes.spineMode, "kishotenketsu");
+  assert(classicRes.score >= 85);
+
+  // 2. kishotenketsu-decisive passes with explicit decision & fails on exploratory-only Ketsu
+  const decisivePass = makeCausalityFixture(
+    "Living Diffs — Steering Vote",
+    "kishotenketsu-decisive",
+    [
+      ...baseBeats,
+      {
+        id: "k4", phase: "ketsu", chapter: "Ketsu — Freeze & Fund", cue: "Stop/Fund", visual: "Two-line budget gate", delivery: "Clear",
+        effect: "Reconcile portal and live diffs and secure budget approval", pause: 1.4, dependsOn: ["k1", "k2", "k3"], sources: ["s1"],
+        spoken: "Seen together, both truths give us a clean trade: freeze manual docs portal rewrites and approve $40K to fund a six-week pilot harvesting live pull-request diff examples with an owner assigned by Friday.",
+      },
+    ],
+    {
+      audience: "CFO steering committee and platform docs owners",
+      success: "Committee freezes wiki rewrites and approves funding for the pilot",
+    },
+  );
+  const decPassRes = auditCausality(decisivePass, { strict: true });
+  assert.equal(decPassRes.ok, true);
+  assert.equal(decPassRes.geometry.ketsuReconciliation.hasExplicitDecision, true);
+  assert.equal(recommendSpine(decisivePass).recommended, "kishotenketsu-decisive");
+
+  const decisiveFail = makeCausalityFixture("Tentative Close", "kishotenketsu-decisive", [
+    ...baseBeats,
+    {
+      id: "k4", phase: "ketsu", chapter: "Ketsu — Wonder", cue: "Question", visual: "Single question", delivery: "Soft",
+      effect: "Reconcile portal and diffs gently", pause: 1.4, dependsOn: ["k1", "k2", "k3"], sources: ["s1"],
+      spoken: "Seen together, both the docs portal and those pull-request diff examples leave us with one question to sit with: what if we reflected on how engineers teach?",
+    },
+  ]);
+  const decFailRes = auditCausality(decisiveFail);
+  assert.equal(decFailRes.ok, false);
+  assert(decFailRes.findings.some((f) => f.rule === "kisho-ketsu-missing-decision"));
+
+  // 3. Lexical Ketsu stem-bridging warns by default and errors only on --strict
+  const pronounBridge = makeCausalityFixture("Pronoun Coreference", "kishotenketsu", [
+    ...baseBeats,
+    {
+      id: "k4", phase: "ketsu", chapter: "Ketsu — One Flow", cue: "Meet them there", visual: "Joined line", delivery: "Warm",
+      effect: "Synthesize both habits into one flow", pause: 1.4, dependsOn: ["k1", "k2", "k3"], sources: ["s1"],
+      spoken: "Seen together, both habits belong in one flow—meet them where they already teach instead of forcing another rewrite.",
+    },
+  ]);
+  const defaultRes = auditCausality(pronounBridge, { strict: false });
+  assert.equal(defaultRes.ok, true);
+  const defaultBridge = defaultRes.findings.find((f) => f.rule === "kisho-ketsu-unreconciled");
+  assert(defaultBridge && defaultBridge.severity === "warning");
+
+  const strictRes = auditCausality(pronounBridge, { strict: true });
+  assert.equal(strictRes.ok, false);
+  const strictBridge = strictRes.findings.find((f) => f.rule === "kisho-ketsu-unreconciled");
+  assert(strictBridge && strictBridge.severity === "error");
+});
+
+test("check.mjs --causality integrates cleanly while preserving backward compatibility", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storysmith-causality-cli-"));
+  try {
+    // 1. Existing flagship story passes check.mjs --causality --json
+    const callsJson = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ["skills/story-architecture/scripts/check.mjs", "launch/calls/story.json", "--causality", "--json"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(callsJson.ok, true);
+    assert.equal(callsJson.spineMode, "western");
+    assert(callsJson.score >= 70);
+
+    // 2. Flat deck passes base check.mjs (backward compatible) but fails with --causality
+    const flatPath = path.join(tmp, "flat.json");
+    const flatDeck = makeCausalityFixture("Flat Deck CLI", "western", [
+      {
+        id: "b1", chapter: "Q1", cue: "Q1", visual: "Q1", delivery: "Even",
+        effect: "Report status for Q1", pause: 0.5, dependsOn: [], sources: ["s1"],
+        spoken: "First, in Q1 we shipped four hundred pages into the portal.",
+      },
+      {
+        id: "b2", chapter: "Q2", cue: "Q2", visual: "Q2", delivery: "Even",
+        effect: "Share update for Q2", pause: 0.5, dependsOn: [], sources: ["s1"],
+        spoken: "Next, in Q2 we also ran three sprints and added fresh templates.",
+      },
+      {
+        id: "b3", chapter: "Q3", cue: "Q3", visual: "Q3", delivery: "Even",
+        effect: "Summarize Q3 timeline", pause: 0.5, dependsOn: [], sources: ["s1"],
+        spoken: "Additionally, in Q3 we reviewed dashboards and noted low visits.",
+      },
+    ]);
+    fs.writeFileSync(flatPath, JSON.stringify(flatDeck, null, 2));
+
+    const baseOut = execFileSync(
+      process.execPath,
+      ["skills/story-architecture/scripts/check.mjs", flatPath],
+      { encoding: "utf8" },
+    );
+    assert.match(baseOut, /Structure valid\./);
+
+    const failRun = spawnSync(
+      process.execPath,
+      ["skills/story-architecture/scripts/check.mjs", flatPath, "--causality", "--json"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(failRun.status, 0);
+    const failPayload = JSON.parse(failRun.stdout);
+    assert.equal(failPayload.ok, false);
+    assert(failPayload.findings.some((f) => f.rule === "flat-and-then-chain"));
+    assert.equal(inferSpineMode(flatDeck).spineMode, "western");
+    assert.match(formatCausalityReport(failPayload), /\[FAIL\] Flat Deck CLI/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -10,6 +10,8 @@ Use these as hypotheses. An audience's starting belief and the evidence availabl
 | Earn trust | Acknowledge a concern, show how you know, name the uncertainty, make a checkable promise | A personal anecdote cannot establish prevalence |
 | Secure a decision | State the choice, weigh alternatives, answer the strongest objection, specify the decision | A skeptical room may need common ground first |
 | Mobilize | Recognize the cost, show a reachable alternative, demonstrate the first action | A request needs a capable owner |
+| Reframe without blame (Kishōtenketsu) | Ki (shared surface), Shō (honor earnest craft & deepen puzzle), Ten (orthogonal perspective shift, zero fake crisis), Ketsu (bridge both worlds into one lens) | Never invent a villain or make Ten just another linear bullet |
+| Reframe & decide (Kishōtenketsu + Decisive Ketsu) | Conflict-free Ki → Shō → Ten reframing, then Ketsu naming an explicit stop/fund or budget trade | Never soften Ketsu into a tentative "what if" when the room owns a funding gate |
 
 ## Combine techniques for a reason
 

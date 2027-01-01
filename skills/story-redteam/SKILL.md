@@ -37,8 +37,15 @@ Never fix four room objections by stuffing checklists, caveats, and finance tabl
 When revising `story.json` from `v1` to `v2`:
 - Apply at most **3** structural repairs per pass.
 - Spoken word count may grow by at most **+8%** (or **+30 words**); beat count must **not** increase.
-- Both `v1` and `v2` must pass `check.mjs` and `check-coherence.mjs` with zero errors.
+- Both `v1` and `v2` must pass `check.mjs`, `check-coherence.mjs`, and `npm run check:causality` (`check.mjs --causality`) with zero errors.
 - Leave approval of every edit to the speaker; never auto-mutate `story.json`.
+
+## Causality, Spine-Fit & Internal Composition Checks
+
+Before or alongside persona stress-testing, verify structural narrative propulsion and (once frames exist) internal visual composition:
+
+- **Causality & spine-fit (`npm run check:causality -- --story projects/NAME/story.json`):** Catch flat *"And-Then"* status chains (`0/100`), blame/crisis theater masquerading as `Ten` in a `kishotenketsu` owner-present room, or a tentative exploratory close in a `kishotenketsu-decisive` executive funding room. Remember that lexical Ketsu stem-bridging warns by default and errors only under `--strict`.
+- **Internal rehearsal composition gates (backstage progressive disclosure):** When visual frames are rendered, run `npm run rehearsal:silhouette` (catches merged foreground blobs and trapped low-luminance text), `npm run rehearsal:liubai` (measures `largestContiguousVoidRatio` and catches boxed-card clutter or anchorless `BARREN` frames), or `npm run rehearsal:physics -- --with-composition`. Keep these gates internal and quiet on pass—surface only failing frames and concrete fixes.
 
 ## The Four Room Personas
 

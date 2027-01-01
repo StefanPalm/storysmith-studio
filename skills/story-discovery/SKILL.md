@@ -38,6 +38,11 @@ Walk every flagged item with exact `file:line` provenance:
 
 Operating strictly on top of `forensic-ledger.json`, propose **three non-overlapping story spines** from the same corpus—each serving a different room, audience shift, and turning point:
 
+- **Apply the Spine Router** strictly by **evidence topology**, **owner presence**, and **decision mandate**—never cultural stereotypes:
+  - Choose **`western`** (Pixar *Because of That / Therefore / But*) for acute turnarounds, SLA/security breaches, or competing-resource conflicts.
+  - Choose **`kishotenketsu`** (*Ki → Shō → Ten → Ketsu*, conflict-free reframing) whenever the ledger reveals an orthogonal discovery, behavioral surprise, architecture shift, or blameless postmortem and current system owners sit in the room.
+  - Choose **`kishotenketsu-decisive`** (*Ki → Shō → Ten* conflict-free reframing + explicit stop/fund decision in *Ketsu*) when a behavioral or research insight must secure a budget or steering decision without triggering owner defensiveness.
+  - Include a conflict-free Kishōtenketsu or Kishōtenketsu + Decisive Ketsu spine among the 3 rival pitches whenever the evidence supports an orthogonal perspective shift.
 - Enforce **one audience shift**, **one turning point**, **within-budget concepts** (`<= 2` new concepts per spoken minute; max 5–6 for a 3-minute talk), and **at most one closing decision**.
 - Give every spine a 5-beat preview, a concept-budget score, and an explicit **"What This Angle Cuts"** list so the speaker sees nothing was lost and does not suffer FOMO into a kitchen-sink talk.
 - Mark your recommended spine first.
@@ -56,7 +61,7 @@ Never subject the speaker to an intake form. Ask at most **3 decision-changing q
 
 ## Mandatory Handoff Guardrails into `story-architecture`
 
-When the speaker locks one spine and you compile `projects/NAME/story.json` (and validate with `check.mjs --coherence --strict`), enforce all three rules from controlled blind A/B discovery trials:
+When the speaker locks one spine and you compile `projects/NAME/story.json` (and validate with `check.mjs --coherence --causality --strict` or `npm run check:causality`), enforce all three rules from controlled blind A/B discovery trials:
 
 1. **Let the Discovery Dossier serve as the written pre-read errata while `story.json` holds one crisp spoken spine.** Never try to cram every file reconciliation into a 3-minute talk—park unused angles and cross-file errata in `discovery-dossier.html` so the spoken track stays breathable and focused.
 2. **Scope `coreContract.caveats` strictly to the active spine's sources.** Populate `sources[].limit` and `coreContract.caveats` only from files actually cited by the chosen spine. Never bolt an unintroduced caveat from an excluded file onto a spoken beat just to satisfy a global corpus list.
