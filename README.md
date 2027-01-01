@@ -4,7 +4,7 @@
 
 “I’d spent an hour choosing the font.” In [Three calls](demo/Three-calls.mp4), a speaker takes a perfectly good slide to StorySmith. A question from the coach and a few seconds of video change what she wants to say.
 
-*StorySmith Studio* (v3) is a local-first storytelling studio built on StorySmith—combining pre-Beat-1 forensic Story Discovery, spoken-story coaching, parametric Brand DNA theming, visual & cinema production, local acoustic and room-physics rehearsal gates, six-room transmutation, and opt-in adversarial stress-testing.
+*StorySmith Studio* (v4) is a local-first storytelling studio built on StorySmith—combining pre-Beat-1 forensic Story Discovery, evidence-driven narrative spine routing (Western Tension, Kishōtenketsu, and Kishōtenketsu + Decisive Ketsu) with deterministic causality linting, brand-aware Pixar Color Scripts, restrained Living Motion, Jo-Ha-Kyū & selective Ma cinema pacing, local acoustic/optics/composition rehearsal gates, six-room transmutation, and opt-in adversarial stress-testing.
 
 ## Watch the film. Then take over.
 
@@ -40,22 +40,24 @@ Here’s what I’m working on…
 - **Deterministic forensic corpus scanner:** [`intake/mine-corpus.mjs`](intake/mine-corpus.mjs) (`npm run discover`) scans messy multi-file folders (`.md`, `.txt`, `.csv`, `.json`) before Beat 1, extracting numeric claims with exact `file:line` citations, verifying CSV ground-truth sums/averages, flagging cross-document contradictions, quarantining unsupported orphan claims, detecting stale-date/denominator drifts, and harvesting `sources[].limit` caveats ([discovery guide](intake/README.md)).
 - **Offline Discovery Dossier & 3 Rival Spines:** [`intake/render-dossier.mjs`](intake/render-dossier.mjs) (`npm run discover:dossier`) compiles a zero-external-URL HTML dossier with the Contradiction Radar, Orphan Quarantine, 3 genuinely distinct rival story spines with explicit Cut Lists & concept-budget scores, and at most 3 surgical Socratic questions—so the dossier serves as written pre-read errata while `story.json` holds one breathable spoken spine ([`story-discovery`](skills/story-discovery/SKILL.md)).
 
-### Coaching, Spine Triage & Parametric Brand DNA
-- **Single-spine discipline:** One audience shift, one turning point, ~2 new concepts per spoken minute, and at most one closing decision—with dropped threads captured cleanly instead of bloating the talk.
+### Coaching, Spine Router, Causality Linter & Parametric Brand DNA
+- **Single-spine discipline & Spine Router:** One audience shift, one turning point, ~2 new concepts per spoken minute, and at most one closing decision. Routes narrative geometry strictly by **evidence topology, owner presence, and decision mandate** (never cultural stereotypes) across three first-class spines: **Western Tension (`western`)** (*Because of That / Therefore / But*), **Kishōtenketsu (`kishotenketsu`)** (conflict-free *Ki → Shō → Ten → Ketsu*), and **Kishōtenketsu + Decisive Ketsu (`kishotenketsu-decisive`)** (conflict-free *Ki → Shō → Ten* with an explicit stop/fund or budget decision in *Ketsu*).
+- **Beat-to-beat causality & spine linting:** [`skills/story-architecture/scripts/check-causality.mjs`](skills/story-architecture/scripts/check-causality.mjs) (`npm run check:causality`, or opt-in `check.mjs --causality`) catches flat *"And-Then"* status chains (`0/100`), manufactured crisis theater in Kishōtenketsu `Ten`, and missing decisions in `kishotenketsu-decisive`—while warning by default (and erroring only on `--strict`) for lexical Ketsu stem-bridging so natural spoken pronoun coreference never false-fails.
 - **Two explicit delivery modes:** **Live Presentation Mode** (speaker-paced visuals, Presenter View notes, editable `.pptx`, or interactive Live Stage Deck) and **Short Film Mode** (`<= 185` spoken words, deliberate pauses, continuous timed motion).
-- **Audience-to-Look Router & Theme Forge:** Routes stories across four zero-CDN modern looks (`obsidian`, `editorial`, `swiss`, `studio`) in [`production/kit/look-kit.js`](production/kit/look-kit.js), governed by [`production/kit/look-kit-spec.md`](production/kit/look-kit-spec.md) and audited by the [Blind Graphic Critic](production/kit/critic-graphic.md)—or synthesizes a custom brand theme across all 5 Studio modalities (`lookKit`, `stage3d`, `cssVars`, `pptxPalette`, `sonicRecipe`) from 2 hex colors + 3 mood knobs via [`production/kit/theme-forge.mjs`](production/kit/theme-forge.mjs) (`npm run forge:theme`), mathematically verified in OkLCH against APCA, WCAG 2.1, and Deuteranopia CVD.
+- **Audience-to-Look Router, Theme Forge & Brand-Aware Pixar Color Scripts:** Routes stories across four zero-CDN modern looks (`obsidian`, `editorial`, `swiss`, `studio`) in [`production/kit/look-kit.js`](production/kit/look-kit.js), governed by [`production/kit/look-kit-spec.md`](production/kit/look-kit-spec.md) and audited by the [Blind Graphic Critic](production/kit/critic-graphic.md)—or synthesizes a custom brand theme across all 5 Studio modalities (`lookKit`, `stage3d`, `cssVars`, `pptxPalette`, `sonicRecipe`) via [`production/kit/theme-forge.mjs`](production/kit/theme-forge.mjs) (`npm run forge:theme`). Layer per-beat atmosphere with [`production/kit/color-script.mjs`](production/kit/color-script.mjs) (`npm run color:script`) using Cartesian OkLab `(a, b)` modulation, per-beat APCA/WCAG/Deuteranopia solving, and brand-aware intensity defaults (**Executive `0.55`** unbranded vs. **Static `0.0`** brand-locked).
 
-### Visual Production & Cinema Cut
-- **Fast deterministic 1080p Canvas2D renderer:** `npm run render:canvas` supports `--capture fast` (~22× faster encoding), a ~3-second `--sheets-only` 12-frame blind-critic contact-sheet gate before full encodes, `16:9` / `9:16` aspect presets, and optional `--cinema-plan` timeline injection ([film kit guide](production/kit/README.md)).
-- **6-Scale Shot Grammar & Walter Murch J/L-Cut Pacing:** [`production/kit/shot-grammar.mjs`](production/kit/shot-grammar.mjs) (`npm run cinema:lint`) audits shot scale variety, quiet breaths, motion energy, A/V cut lock, and legibility (`>= 18px`), while [`production/kit/cinema-cut.mjs`](production/kit/cinema-cut.mjs) (`npm run cinema:cut`) compiles word/clause-anchored J/L-cuts, beat-matched micro-transitions, sonic bridges, WebVTT `.vtt` sidecar captions, and an optional offline NLE heartbeat visualizer.
+### Visual Production, Living Motion & Cinema Pacing
+- **Fast deterministic 1080p Canvas2D renderer:** `npm run render:canvas` supports `--capture fast` (~22× faster encoding), a ~3-second `--sheets-only` 12-frame blind-critic contact-sheet gate before full encodes, `16:9` / `9:16` aspect presets, and optional `--cinema-plan` and `--color-script` injection ([film kit guide](production/kit/README.md)).
+- **Restrained Living Motion:** [`production/kit/living-motion.js`](production/kit/living-motion.js) provides executive-first deterministic choreography (`executive` default with `<= 2%` micro-settle, `0` secondary bounces, `<= 4` concurrent movers via `motionBudgetGuard`, `65–85ms` `staggerWave`, and `arcInterpolate`; `cinema` `<= 6%` clamp opt-in).
+- **6-Scale Shot Grammar, Walter Murch J/L-Cuts & Jo-Ha-Kyū + Selective Ma Pacing:** [`production/kit/shot-grammar.mjs`](production/kit/shot-grammar.mjs) (`npm run cinema:lint`) audits shot scale variety, quiet breaths, motion energy, A/V cut lock, and legibility (`>= 18px`); [`production/kit/johakyu-pacing.mjs`](production/kit/johakyu-pacing.mjs) (`npm run cinema:pacing`) shapes Jo-Ha-Kyū tempo curves with `1–2` earned Signal-in-the-Void Ma turning points (`1.3–1.6s` visual / `0.9–1.2s` audio-only ceilings), `-42..-36 dBFS` soft harmonic room-tone decay, and an anti-monotony guard; and [`production/kit/cinema-cut.mjs`](production/kit/cinema-cut.mjs) (`npm run cinema:cut`) compiles word/clause-anchored J/L-cuts, beat-matched micro-transitions, sonic bridges, WebVTT `.vtt` sidecar captions, and an optional offline NLE heartbeat visualizer.
 - **Cinematic Data Choreography:** [`production/kit/story-charts.js`](production/kit/story-charts.js) renders five 100% token-driven motion primitives (`morphBars`, `slopeShift`, `zoomOutlier`, `annotatedTimeline`, `counterfactualSplit`) guarded by `check.mjs --data` ([`check.mjs`](skills/story-architecture/scripts/check.mjs)) for single-source numeric binding.
 - **Hybrid 3D Motion Stage:** [`production/kit/stage-3d.js`](production/kit/stage-3d.js) pairs Look-Kit-synced Three.js camera rails with offscreen WebGL-to-Canvas2D compositing so 3D depth stays sharp behind crisp 2D HUD typography.
 
 ### Audio Cinema & Rehearsal Gates
 - **Multi-voice local Kokoro casting:** [`preview/voice.py`](preview/voice.py) casts across 28 local English voices (`--list-voices`) with automatic `-18.5 dBFS` active-RMS level matching and film-absolute sentence timestamps.
-- **Look-matched sonic themes & two-pass linear loudnorm:** [`production/kit/score-presets.py`](production/kit/score-presets.py) compiles four declarative `-16.0 LUFS` voice-ducked stereo themes (`obsidian`, `editorial`, `swiss`, `studio`) on top of [`production/kit/foley.py`](production/kit/foley.py), with optional `--linear-loudnorm` two-pass EBU R128 mastering so silent breaths stay clean.
+- **Look-matched sonic themes & two-pass linear loudnorm:** [`production/kit/score-presets.py`](production/kit/score-presets.py) compiles four declarative `-16.0 LUFS` voice-ducked stereo themes (`obsidian`, `editorial`, `swiss`, `studio`) on top of [`production/kit/foley.py`](production/kit/foley.py), with soft harmonic room-tone decay and automatic `--linear-loudnorm` two-pass EBU R128 mastering so silent Ma windows never clip into hard digital mutes or get pumped up by AGC.
 - **Local Acoustic Rehearsal X-Ray:** `npm run rehearsal:xray` analyzes one or two local takes via offline DSP (zero cloud uploads), measuring pause-landing precision, cadence, energy range, and pitch contrast with one non-graded coaching cue per take ([rehearsal guide](rehearsal/README.md)).
-- **Cognitive Load & Room-Optics Physics Gate:** `npm run rehearsal:physics` ([`rehearsal/eye-physics.py`](rehearsal/eye-physics.py)) runs 100% local first-800ms visual saliency + IOR fixation simulation, Dual-Channel Cognitive Load Index (`CLI`), 15m bright-room projector glare & Optical MTF legibility, and Deuteranopia/Protanopia CVD checks—staying quiet on pass via progressive disclosure and offering an optional zero-CDN `--atlas` HTML visual inspector.
+- **Room-Optics Physics & Internal Composition QA Gates:** `npm run rehearsal:physics` ([`rehearsal/eye-physics.py`](rehearsal/eye-physics.py)) runs 100% local first-800ms visual saliency + IOR fixation simulation, Dual-Channel Cognitive Load Index (`CLI`), 15m bright-room projector glare & Optical MTF legibility, and Deuteranopia/Protanopia CVD checks. Two backstage composition lenses—`npm run rehearsal:silhouette` ([`rehearsal/silhouette-check.py`](rehearsal/silhouette-check.py), catching merged foreground blobs and trapped low-luminance text) and `npm run rehearsal:liubai` ([`rehearsal/liubai-metric.py`](rehearsal/liubai-metric.py), measuring `largestContiguousVoidRatio` in CIE `L*a*b*` plus a `BARREN` anchorless guard)—also compose cleanly via `--with-composition` while staying quiet on pass under progressive disclosure.
 
 ### One Spine, Six Rooms (`npm run transmute`)
 Compile one canonical `story.json` into room-native formats—all checked by `coreContract`, `sources[].limit` caveat-lock verification, and opt-in interactive-honesty guardrails (`checkInteractiveHonesty`) in [`check-coherence.mjs`](skills/story-architecture/scripts/check-coherence.mjs) ([delivery guide](delivery/README.md)):
@@ -91,13 +93,13 @@ Open this folder in your agent and say “Use StorySmith to coach me.” If skil
 | --- | --- |
 | Turn messy multi-file notes/CSVs/drafts into one clean spine | Run `npm run discover` & `npm run discover:dossier` ([discovery guide](intake/README.md)) |
 | Find and rehearse a story in chat | An AI assistant and the [chat edition](chat-edition/START.md) |
-| Check a structured story | Node 18 or later. Run `npm run test:stories` without installing dependencies |
+| Check a structured story or audit spine causality | Node 18 or later. Run `npm run test:stories` or `npm run check:causality` without installing dependencies |
 | Check what local tools are ready | Node 18 or later. Run `npm run doctor` before `npm ci` to see your capability tier and exact install steps |
 | Watch the offline example | The [film and rehearsal](demo/Three-calls.html) or the [playback](demo/Three-calls-playback.html) in Chrome |
 | Watch my own story and change its words | A workspace agent and the [preview setup](preview/README.md) |
-| Forge a custom APCA/CVD-verified brand theme | Run `npm run forge:theme` ([film kit guide](production/kit/README.md)) |
-| Make a 2D/3D short film or data film with cinema pacing | Run `npm run cinema:lint`, `npm run cinema:cut`, and `npm run render:canvas` ([film kit guide](production/kit/README.md)) |
-| Analyze local rehearsal takes or room optics | Run `npm run rehearsal:xray` or `npm run rehearsal:physics` ([rehearsal guide](rehearsal/README.md)) |
+| Forge a custom brand theme or beat Color Script | Run `npm run forge:theme` or `npm run color:script` ([film kit guide](production/kit/README.md)) |
+| Make a 2D/3D short film or data film with cinema pacing | Run `npm run cinema:lint`, `npm run cinema:pacing`, `npm run cinema:cut`, and `npm run render:canvas` ([film kit guide](production/kit/README.md)) |
+| Analyze local rehearsal takes, room optics, or frame composition | Run `npm run rehearsal:xray`, `npm run rehearsal:physics`, `npm run rehearsal:silhouette`, or `npm run rehearsal:liubai` ([rehearsal guide](rehearsal/README.md)) |
 | Transmute one story across rooms | Run `npm run transmute` ([delivery guide](delivery/README.md)) for Brief HTML, PPTX, 16:9/9:16 Film, Audio-Only Cut, Live Stage Deck (Room 6), and optional Scrollytelling Essay |
 | Stress-test a draft & build a Q&A Battle Card | Opt in to `story-redteam` or run `npm run redteam` ([field guide](field/README.md)) |
 | Try a PowerPoint export | Choose Deliver in the interactive story above or run `npm run deliver:pptx` |
@@ -106,24 +108,29 @@ Open this folder in your agent and say “Use StorySmith to coach me.” If skil
 
 | Command | Purpose |
 | --- | --- |
-| `npm run test:stories` | Run story schema, coherence, discovery, theme, cinema, live-deck, and red-team tests (zero `npm ci` needed) |
+| `npm run test:stories` | Run story schema, coherence, causality, discovery, theme, color-script, pacing, composition, live-deck, and red-team tests (zero `npm ci` needed) |
 | `npm run doctor` | Check local Node, Chrome, `ffmpeg`, `uv`, and Kokoro TTS readiness by capability tier |
 | `npm run discover` | Scan a messy multi-file folder into a `file:line` forensic ledger (`forensic-ledger.json` + Markdown) |
 | `npm run discover:dossier` | Render an offline zero-URL Discovery Dossier HTML (Contradiction Radar, 3 Rival Spines, 3 Socratic questions) |
+| `npm run check:causality` | Audit beat-to-beat propulsion and narrative spine geometry (`western`, `kishotenketsu`, `kishotenketsu-decisive`; `--self-test` supported) |
 | `npm run forge:theme` | Synthesize an OkLCH/APCA/WCAG/CVD-verified 5-modality Brand DNA theme from 2 hex colors + 3 mood knobs |
+| `npm run color:script` | Compile a brand-aware Cartesian OkLab Pixar Color Script (`0.55` Executive unbranded / `0.0` Static brand-locked) with per-beat APCA/WCAG/CVD checks |
 | `npm run studio` | Launch interactive story playback to audition alternative lines or type your own words |
 | `npm run preview` | Render a story preview and portable offline rehearsal player (`build/NAME/StorySmith.html`) |
 | `npm run cinema:lint` | Audit short-film beat plans across 6 shot scales, quiet breaths, A/V cut lock, and legibility |
-| `npm run cinema:cut` | Compile Walter Murch J/L-cut timelines, micro-transitions, sonic bridges, WebVTT captions, and NLE heartbeat HTML |
-| `npm run render:canvas` | Render deterministic 1080p `16:9`/`9:16` Canvas2D/WebGL short films (`--capture fast`, `--sheets-only`, `--cinema-plan`) |
+| `npm run cinema:pacing` | Shape Jo-Ha-Kyū macro pacing curves and `1–2` selective Signal-in-the-Void Ma windows with anti-monotony and linear-loudnorm guards |
+| `npm run cinema:cut` | Compile Walter Murch J/L-cut timelines (`--pacing johakyu`), micro-transitions, sonic bridges, WebVTT captions, and NLE heartbeat HTML |
+| `npm run render:canvas` | Render deterministic 1080p `16:9`/`9:16` Canvas2D/WebGL short films (`--capture fast`, `--sheets-only`, `--cinema-plan`, `--color-script`) |
 | `npm run deliver:pptx` | Export an editable 16:9 Look-Kit `.pptx` deck with Presenter View speaker notes |
-| `npm run deliver:audio` | Export a zero-Chrome `-16.0 LUFS` `.mp3`/`.m4a` story cut with chapters and show notes |
+| `npm run deliver:audio` | Export a zero-Chrome `-16.0 LUFS` `.mp3`/`.m4a` story cut with chapters, optional `--pacing johakyu` Ma timing, and show notes |
 | `npm run deliver:brief` | Export a zero-CDN Executive Decision Brief HTML preserving locked facts and caveats |
 | `npm run deliver:live` | Export a zero-CDN Room 6 Live Presenter Stage Deck (Blackout, bounded What-If Drawer, Q&A Cards, Teleprompter) |
 | `npm run deliver:scrolly` | Export an optional offline interactive Scrollytelling Web Essay scrubbing `window.renderFrame(t)` |
 | `npm run transmute` | Compile one `story.json` across any subset of rooms with `--verify` contract checks |
 | `npm run rehearsal:xray` | Run 100% local DSP acoustic analysis comparing one or two rehearsal takes against `story.json` |
-| `npm run rehearsal:physics` | Run 100% local visual attention, Dual-Channel Cognitive Load, 15m projector glare, and CVD room-optics checks |
+| `npm run rehearsal:physics` | Run 100% local visual attention, Dual-Channel Cognitive Load, 15m projector glare, CVD, and optional `--with-composition` checks |
+| `npm run rehearsal:silhouette` | Run backstage Silhouette Staging QA catching merged foreground blobs and trapped low-luminance text (progressive disclosure) |
+| `npm run rehearsal:liubai` | Run backstage Liúbái negative-space QA (`largestContiguousVoidRatio` in CIE `L*a*b*` + `BARREN` anchorless guard) |
 | `npm run redteam` | Validate or render an opt-in Split-Channel Defense report, Q&A Battle Card, and 4-persona Heat-Map |
 
 The generated media in a developer’s `build/` folder is absent from a fresh clone. Custom rendering and production need additional local tools. Keep working drafts in `projects/` and generated files in `build/`. Both are ignored by Git. Check what is embedded before sharing any exported file.

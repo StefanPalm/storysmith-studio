@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { auditCausality, formatCausalityReport } from "./check-causality.mjs";
 import { auditCoherence, formatCoherenceReport } from "./check-coherence.mjs";
 import { auditDataBinding, formatBindingReport } from "./check-data-binding.mjs";
 
@@ -11,6 +12,8 @@ Validates a StorySmith story.json and optionally writes rehearsal notes and a sp
 Options:
   --mode <standard|short-film>  Enforce standard or Short Film Mode script rules
   --coherence                   Run cross-modal spoken-vs-visual coherence audit
+  --causality                   Run beat-to-beat causality & spine geometry audit (western, kishotenketsu, kishotenketsu-decisive)
+  --spine <mode>                Override spineMode for --causality (western|kishotenketsu|kishotenketsu-decisive|auto)
   --data <data.json>            Verify spoken numeric claims & rollups against a canonical dataset
   --visuals <file>              Path to visuals file for --coherence (default: sibling visuals.js)
   --sources <files...>          External source files for --coherence (default: sibling sources.md)
@@ -276,6 +279,8 @@ if (
     }
     const positional = [];
     let coherence = false;
+    let causality = false;
+    let spineMode = "auto";
     let strict = false;
     let json = false;
     let mode = "standard";
@@ -285,7 +290,13 @@ if (
     for (let i = 0; i < argv.length; i++) {
       const a = argv[i];
       if (a === "--coherence") coherence = true;
-      else if (a === "--strict") strict = true;
+      else if (a === "--causality") causality = true;
+      else if (a === "--spine") {
+        spineMode = argv[++i];
+        if (!spineMode || spineMode.startsWith("--")) {
+          throw Error("--spine requires a value (western, kishotenketsu, kishotenketsu-decisive, or auto).");
+        }
+      } else if (a === "--strict") strict = true;
       else if (a === "--json") json = true;
       else if (a === "--mode") {
         mode = argv[++i];
@@ -313,6 +324,7 @@ if (
     if (talk && (fs.existsSync(talk) || talk === out))
       throw Error("Choose a new speech file");
     let coherenceResult = null;
+    let causalityResult = null;
     let shortFilmResult = null;
     let dataBindingResult = null;
     if (coherence) {
@@ -346,6 +358,12 @@ if (
         process.exitCode = 1;
       }
     }
+    if (causality) {
+      causalityResult = auditCausality(s, { mode: spineMode, strict });
+      if (!causalityResult.ok || (strict && causalityResult.warningCount > 0)) {
+        process.exitCode = 1;
+      }
+    }
     if (mode === "short-film") {
       shortFilmResult = checkShortFilm(s);
       if (
@@ -365,6 +383,7 @@ if (
     const buildJsonPayload = () => {
       const active = [
         coherenceResult ? ["coherence", coherenceResult] : null,
+        causalityResult ? ["causality", causalityResult] : null,
         shortFilmResult ? ["shortFilm", shortFilmResult] : null,
         dataBindingResult ? ["dataBinding", dataBindingResult] : null,
       ].filter(Boolean);
@@ -377,6 +396,9 @@ if (
       } else {
         if (coherenceResult && (!coherenceResult.ok || (strict && coherenceResult.warningCount > 0))) {
           console.error(formatCoherenceReport(coherenceResult));
+        }
+        if (causalityResult && (!causalityResult.ok || (strict && causalityResult.warningCount > 0))) {
+          console.error(formatCausalityReport(causalityResult));
         }
         if (shortFilmResult && (!shortFilmResult.ok || (strict && shortFilmResult.warningCount > 0))) {
           console.error(formatShortFilmReport(shortFilmResult));
@@ -393,7 +415,7 @@ if (
           ["# " + s.title, ...s.beats.map((b) => b.spoken)].join("\n\n") + "\n",
           { flag: "wx" },
         );
-      if (json && (coherence || shortFilmResult || dataBindingResult)) {
+      if (json && (coherence || causality || shortFilmResult || dataBindingResult)) {
         console.log(JSON.stringify(buildJsonPayload(), null, 2));
       } else {
         console.log(
@@ -404,6 +426,7 @@ if (
           "open issues.",
         );
         if (coherence) console.log(formatCoherenceReport(coherenceResult));
+        if (causality) console.log(formatCausalityReport(causalityResult));
         if (shortFilmResult) console.log(formatShortFilmReport(shortFilmResult));
         if (dataBindingResult) console.log(formatBindingReport(dataBindingResult, s.title));
       }

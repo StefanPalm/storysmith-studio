@@ -17,6 +17,16 @@ Read references/audience.md to infer audience needs, test emotional clues and pr
 
 For new pitches and substantial story decisions follow references/coach.md, including the private critique for a new project. Read references/choices.md for narrative and rhetorical choices. Design the smallest sequence that earns the change. Try the strongest objection. Would a reasonable listener still follow? For a longer story group beats into chapters with a purpose each. Trace what depends on what. Keep alternative arguments distinct even if they reuse evidence.
 
+## Spine Router & Causality Validation
+
+Route every story's narrative geometry strictly by **evidence topology**, **owner presence / blame risk**, and **decision mandate**—never by nationality, region, or cultural stereotypes:
+
+- **Western Tension (`western`):** Use Pixar's *"Because of That / Therefore / But"* causal chain when the room faces an acute turnaround, external threat, SLA/security breach, or competing-resource conflict that requires unambiguous stop/fund urgency. Never accept a flat chronological *"And-Then"* status list.
+- **Kishōtenketsu (`kishotenketsu`):** Use the conflict-free 4-act arc—**Ki** (establish shared world) → **Shō** (deepen earnest craft without blame) → **Ten** (genuine orthogonal perspective shift or juxtaposition, zero manufactured crisis/villain) → **Ketsu** (synthesis bridging Ki + Ten into one new lens)—when the core driver is a research discovery, behavioral surprise, architecture shift, or blameless postmortem and current system owners sit in the room.
+- **Kishōtenketsu + Decisive Ketsu (`kishotenketsu-decisive`):** Use this executive hybrid when a research or behavioral insight enters a funding or steering room: preserve conflict-free, high-trust reframing across **Ki → Shō → Ten**, then make **Ketsu** an explicit stop/fund, budget, or actionable decision ask (never a tentative *"what if"*).
+
+Set optional `spineMode` (`"western" | "kishotenketsu" | "kishotenketsu-decisive"`) and `beat.phase` (`"ki" | "sho" | "ten" | "ketsu"`) when declaring a Kishōtenketsu structure, and audit beat-to-beat propulsion with `npm run check:causality -- --story projects/NAME/story.json` or `node skills/story-architecture/scripts/check.mjs projects/NAME/story.json --causality`. Lexical Ketsu stem-bridging warns by default (protecting natural spoken pronoun coreference) and errors only under `--strict`.
+
 Check each factual assertion against the material. Track the population, denominator, timeframe, source and limitations. Label fiction, proposals and speculation. If a number is unsupported, narrow the statement or omit it and record the open issue. Never fabricate citations or speaker memories.
 
 Draft in the speaker's register. Read the words for breath and rhythm. A visual can show something the listener cannot hear. Hold or blank the screen when attention belongs to the speaker. Do not copy the spoken script onto slides. Make delivery cues optional and specific. Write audience reactions as intentions.

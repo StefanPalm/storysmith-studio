@@ -8,6 +8,7 @@
     "doctor": "node scripts/storysmith-doctor.mjs",
     "discover": "node intake/mine-corpus.mjs",
     "discover:dossier": "node intake/render-dossier.mjs",
+    "check:causality": "node skills/story-architecture/scripts/check-causality.mjs",
     "deliver:pptx": "node delivery/deliver-pptx.mjs",
     "deliver:audio": "node delivery/deliver-audio.mjs",
     "deliver:brief": "node delivery/deliver-brief.mjs",
@@ -41,15 +42,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SwePalm/storysmith.git"
+    "url": "git+https://github.com/StefanPalm/storysmith-studio.git"
   },
   "keywords": [],
   "author": "",
+  "license": "MIT",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/SwePalm/storysmith/issues"
+    "url": "https://github.com/StefanPalm/storysmith-studio/issues"
   },
-  "homepage": "https://github.com/SwePalm/storysmith#readme",
+  "homepage": "https://github.com/StefanPalm/storysmith-studio#readme",
   "private": true,
   "dependencies": {
     "pptxgenjs": "4.0.0"
