@@ -36,5 +36,23 @@ npm run rehearsal:physics -- --frame build/NAME/frame-01.png --atlas build/NAME/
 ```
 
 - **Progressive disclosure by default:** Quiet one-line pass summary when all beats clear the physics gates. When a beat trips a gate (`focalHitRank` / `focal_dominance_margin` hijack or tie, Cognitive Load Index > 60, 15m projected WCAG < 2.2:1 or font < 22px, or chart series CVD ΔE < 18), only the failing beats and targeted repairs are printed.
-- **Machine output & opt-in visual atlas:** Pass `--json build/NAME/physics.json` for structured metrics, `--atlas build/NAME/atlas.html` for a self-contained offline interactive HTML inspector (`Original | Saliency + Fixations | 15m Projector Glare | Deuteranopia CVD`), or `--self-test` to run the built-in deterministic physics verification suite.
+- **Machine output & opt-in visual atlas:** Pass `--json build/NAME/physics.json` for structured metrics, `--atlas build/NAME/atlas.html` for a self-contained offline interactive HTML inspector (`Original | Saliency + Fixations | 15m Projector Glare | Deuteranopia CVD`), `--with-composition` to include the internal Silhouette Staging and Liúbái gates below in one pass, or `--self-test` to run the built-in deterministic physics verification suite.
+
+## Internal Backstage Composition Gates (Silhouette Staging & Liúbái)
+
+Two internal composition QA lenses audit rendered slides and film frames locally before anything is shown to an audience or user:
+
+1. **Silhouette Staging (`rehearsal/silhouette-check.py`)** — strips color and content away to judge pure figure-ground geometry:
+   ```sh
+   npm run rehearsal:silhouette -- --dir build/NAME/frames
+   ```
+   Uses a 2.5% perimeter-ring ground fit and `rx=2, ry=1` kerning coalescing so adjacent letters stay unified while flagging visual clutter, merged/overlapping foreground blobs, edge-margin crowding, and low-luminance text trapped inside saturated fills.
+2. **Liúbái Negative-Space Balance (`rehearsal/liubai-metric.py`)** — measures whether open space forms one unified breathing field (`largestContiguousVoidRatio`) rather than boxed-card slivers, while guarding against anchorless `BARREN` emptiness:
+   ```sh
+   npm run rehearsal:liubai -- --dir build/NAME/frames
+   ```
+
+- **Backstage progressive disclosure by default:** Both tools are **internal QA gates**, never shown to end-users by default. A default run prints only a concise `PASS`/`WARN`/`FAIL` summary plus a single-line machine-readable JSON verdict—writing zero image files.
+- **Opt-in visual diagnostics only when requested:** Pure black-and-white silhouette plates (`--save-silhouettes build/NAME/silhouettes`), void masks (`--mask-dir build/NAME/voids`), and offline HTML comparison atlases (`--atlas build/NAME/atlas.html`) are written **only** when explicitly passed. Both tools also support `--json [path]` and `--self-test`.
+
 

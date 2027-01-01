@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   check,
   rehearse,
@@ -3452,6 +3454,305 @@ test("look-kit.js, theme-forge.mjs, and render-canvas.mjs integrate beat Color S
   assert.equal(resolvedArc.beats.length, 6);
   assert.equal(resolvedArc.arc.intensity, 0.55);
   assert.equal(resolvedArc.summary.allBeatsPassed, true);
+});
+
+test("rehearsal/silhouette-check.py passes --self-test, separates clean vs overlapping/trapped frames, and enforces progressive disclosure", (t) => {
+  assert(fs.existsSync("rehearsal/silhouette-check.py"), "rehearsal/silhouette-check.py must exist");
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(
+    pkg.scripts["rehearsal:silhouette"],
+    "uv run --with numpy,scipy,pillow python rehearsal/silhouette-check.py",
+  );
+  assert(read("rehearsal/README.md").includes("rehearsal:silhouette"));
+  assert(read("skills/story-rehearsal/SKILL.md").includes("rehearsal:silhouette"));
+  assert(read("production/kit/critic-graphic.md").includes("rehearsal:silhouette"));
+
+  let hasUv = false;
+  try {
+    execFileSync("uv", ["--version"], { stdio: "ignore" });
+    hasUv = true;
+  } catch {
+    hasUv = false;
+  }
+  if (!hasUv) {
+    t.skip("uv is not installed on PATH");
+    return;
+  }
+
+  const selfTestOut = execFileSync(
+    "uv",
+    ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/silhouette-check.py", "--self-test"],
+    { encoding: "utf8" },
+  );
+  const selfTestPayload = JSON.parse(selfTestOut);
+  assert.equal(selfTestPayload.selfTest, "PASS");
+  assert.equal(selfTestPayload.checksPassed, 4);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storysmith-silhouette-"));
+  try {
+    const framesDir = path.join(tmp, "frames");
+    fs.mkdirSync(framesDir);
+
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "numpy,scipy,pillow",
+        "python",
+        "-c",
+        `
+import importlib.util, sys
+from pathlib import Path
+from PIL import Image
+spec = importlib.util.spec_from_file_location("sc", "rehearsal/silhouette-check.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = Path(sys.argv[1])
+frames = mod._make_synthetic_test_frames()
+Image.fromarray(frames["staged_silhouette"]).save(out / "01-staged.png")
+Image.fromarray(frames["overlapping_blobs"]).save(out / "02-overlap.png")
+Image.fromarray(frames["trapped_low_lum_text"]).save(out / "03-trapped.png")
+`,
+        framesDir,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const beforeFiles = fs.readdirSync(tmp).sort();
+    const beforeFrameFiles = fs.readdirSync(framesDir).sort();
+
+    // Default run: concise summary + machine-readable JSON verdict, ZERO plates written.
+    const defaultOut = execFileSync(
+      "uv",
+      ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/silhouette-check.py", "--dir", framesDir],
+      { encoding: "utf8" },
+    );
+    assert(defaultOut.includes("[silhouette-check]"));
+    const jsonLine = defaultOut.trim().split("\n").at(-1);
+    const verdictJson = JSON.parse(jsonLine);
+    assert.equal(verdictJson.frameCount, 3);
+    assert.equal(verdictJson.passCount, 1);
+    assert.equal(verdictJson.failCount, 2);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), beforeFiles, "Default run must not write plates or atlas files");
+    assert.deepEqual(fs.readdirSync(framesDir).sort(), beforeFrameFiles);
+
+    // Explicit opt-in plates + atlas + full JSON report
+    const platesDir = path.join(tmp, "plates");
+    const atlasPath = path.join(tmp, "atlas.html");
+    const reportPath = path.join(tmp, "report.json");
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "numpy,scipy,pillow",
+        "python",
+        "rehearsal/silhouette-check.py",
+        "--dir",
+        framesDir,
+        "--save-silhouettes",
+        platesDir,
+        "--atlas",
+        atlasPath,
+        "--json",
+        reportPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    const byId = Object.fromEntries(report.frames.map((f) => [f.id, f]));
+    assert.equal(byId["01-staged"].verdict, "PASS");
+    assert.equal(byId["01-staged"].mergedOverlapDetected, false);
+    assert.equal(byId["01-staged"].trappedTextDetected, false);
+
+    assert.equal(byId["02-overlap"].verdict, "FAIL");
+    assert.equal(byId["02-overlap"].mergedOverlapDetected, true);
+
+    assert.equal(byId["03-trapped"].verdict, "FAIL");
+    assert.equal(byId["03-trapped"].trappedTextDetected, true);
+
+    assert.equal(fs.readdirSync(platesDir).filter((f) => f.endsWith(".png")).length, 3);
+    const atlasHtml = fs.readFileSync(atlasPath, "utf8");
+    assert(atlasHtml.includes("Silhouette Staging"));
+    assert(!/https?:\/\//i.test(atlasHtml), "Silhouette atlas must be 100% offline with zero external URLs");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("rehearsal/liubai-metric.py passes --self-test, separates unified breathing space from boxed clutter and BARREN slides, and enforces progressive disclosure", (t) => {
+  assert(fs.existsSync("rehearsal/liubai-metric.py"), "rehearsal/liubai-metric.py must exist");
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(
+    pkg.scripts["rehearsal:liubai"],
+    "uv run --with numpy,scipy,pillow python rehearsal/liubai-metric.py",
+  );
+  assert(read("rehearsal/README.md").includes("rehearsal:liubai"));
+  assert(read("skills/story-rehearsal/SKILL.md").includes("rehearsal:liubai"));
+  assert(read("production/kit/critic-graphic.md").includes("rehearsal:liubai"));
+
+  let hasUv = false;
+  try {
+    execFileSync("uv", ["--version"], { stdio: "ignore" });
+    hasUv = true;
+  } catch {
+    hasUv = false;
+  }
+  if (!hasUv) {
+    t.skip("uv is not installed on PATH");
+    return;
+  }
+
+  const selfTestOut = execFileSync(
+    "uv",
+    ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/liubai-metric.py", "--self-test"],
+    { encoding: "utf8" },
+  );
+  assert(selfTestOut.includes("PASSED"));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storysmith-liubai-"));
+  try {
+    const framesDir = path.join(tmp, "frames");
+    fs.mkdirSync(framesDir);
+
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "numpy,scipy,pillow",
+        "python",
+        "-c",
+        `
+import importlib.util, sys
+from pathlib import Path
+from PIL import Image
+spec = importlib.util.spec_from_file_location("lm", "rehearsal/liubai-metric.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = Path(sys.argv[1])
+frames = mod._make_synthetic_archetypes()
+Image.fromarray(frames["song_liubai"]).save(out / "01-unified.png")
+Image.fromarray(frames["fragmented_grid"]).save(out / "02-boxed.png")
+Image.fromarray(frames["barren_thin_text"]).save(out / "03-barren.png")
+`,
+        framesDir,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const beforeFiles = fs.readdirSync(tmp).sort();
+
+    // Default run: summary + JSON verdict, no visual maps written
+    const jsonStdout = execFileSync(
+      "uv",
+      ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/liubai-metric.py", "--dir", framesDir, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.deepEqual(fs.readdirSync(tmp).sort(), beforeFiles, "Default run must not write void maps or atlas");
+    const report = JSON.parse(jsonStdout);
+    const byId = Object.fromEntries(report.frames.map((f) => [f.id, f]));
+
+    assert.equal(byId["01-unified"].visualQuietGrade, "PASS");
+    assert(byId["01-unified"].largestContiguousVoidRatio >= 0.45);
+    assert(byId["01-unified"].liubaiScore >= 85);
+
+    assert.equal(byId["02-boxed"].visualQuietGrade, "CROWDED");
+    assert(byId["02-boxed"].openCanvasRatio >= 0.45, "Boxed grid must show high raw open space to prove contiguous void catches it");
+    assert(byId["02-boxed"].largestContiguousVoidRatio < 0.25);
+
+    assert.equal(byId["03-barren"].visualQuietGrade, "BARREN");
+    assert.equal(byId["03-barren"].verdict, "FAIL");
+    assert.equal(report.summary.barrenCount, 1);
+
+    const atlasPath = path.join(tmp, "liubai-atlas.html");
+    execFileSync(
+      "uv",
+      ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/liubai-metric.py", "--dir", framesDir, "--atlas", atlasPath],
+      { encoding: "utf8" },
+    );
+    const atlasHtml = fs.readFileSync(atlasPath, "utf8");
+    assert(atlasHtml.includes("Liúbái"));
+    assert(!/https?:\/\//i.test(atlasHtml), "Liúbái atlas must be 100% offline with zero external URLs");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("rehearsal/eye-physics.py --with-composition integrates Silhouette and Liúbái gates while preserving default behavior", (t) => {
+  let hasUv = false;
+  try {
+    execFileSync("uv", ["--version"], { stdio: "ignore" });
+    hasUv = true;
+  } catch {
+    hasUv = false;
+  }
+  if (!hasUv) {
+    t.skip("uv is not installed on PATH");
+    return;
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storysmith-eyephysics-comp-"));
+  try {
+    const framePath = path.join(tmp, "staged.png");
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "numpy,scipy,pillow",
+        "python",
+        "-c",
+        `
+import importlib.util, sys
+from PIL import Image
+spec = importlib.util.spec_from_file_location("sc", "rehearsal/silhouette-check.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+Image.fromarray(mod._make_synthetic_test_frames()["staged_silhouette"]).save(sys.argv[1])
+`,
+        framePath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const defaultJsonPath = path.join(tmp, "default.json");
+    execFileSync(
+      "uv",
+      ["run", "--with", "numpy,scipy,pillow", "python", "rehearsal/eye-physics.py", "--frame", framePath, "--json", defaultJsonPath],
+      { encoding: "utf8" },
+    );
+    const defaultReport = JSON.parse(fs.readFileSync(defaultJsonPath, "utf8"));
+    assert.equal(defaultReport.beats[0].composition, undefined);
+    assert.equal(defaultReport.summary.composition, undefined);
+
+    const compJsonPath = path.join(tmp, "comp.json");
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "numpy,scipy,pillow",
+        "python",
+        "rehearsal/eye-physics.py",
+        "--frame",
+        framePath,
+        "--with-composition",
+        "--json",
+        compJsonPath,
+      ],
+      { encoding: "utf8" },
+    );
+    const compReport = JSON.parse(fs.readFileSync(compJsonPath, "utf8"));
+    assert.equal(compReport.beats[0].composition.silhouette.verdict, "PASS");
+    assert.equal(compReport.beats[0].composition.liubai.visualQuietGrade, "PASS");
+    assert(compReport.summary.composition.mean_silhouette_score >= 85);
+    assert(compReport.summary.composition.mean_liubai_score >= 60);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 
