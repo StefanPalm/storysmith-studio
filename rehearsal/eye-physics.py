@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import base64
 import html as html_lib
+import importlib.util
 import io
 import json
 import math
@@ -1221,13 +1222,41 @@ def _encode_image_data_uri(rgb_u8: np.ndarray, max_w: int = 1280) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+_COMPOSITION_MODULES: tuple[Any, Any] | None = None
+
+
+def _load_composition_modules() -> tuple[Any, Any]:
+    """Lazily load sibling internal Silhouette Staging & Liúbái QA modules."""
+    global _COMPOSITION_MODULES
+    if _COMPOSITION_MODULES is not None:
+        return _COMPOSITION_MODULES
+
+    here = Path(__file__).resolve().parent
+    loaded = []
+    for mod_name, filename in (
+        ("storysmith_silhouette_check", "silhouette-check.py"),
+        ("storysmith_liubai_metric", "liubai-metric.py"),
+    ):
+        fp = here / filename
+        spec = importlib.util.spec_from_file_location(mod_name, fp)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Could not load composition module: {fp}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        loaded.append(mod)
+
+    _COMPOSITION_MODULES = (loaded[0], loaded[1])
+    return _COMPOSITION_MODULES
+
+
 def analyze_beat(
     frame_path: Path,
     beat: dict[str, Any],
     out_overlays_dir: Path | None = None,
     include_atlas_images: bool = False,
+    with_composition: bool = False,
 ) -> dict[str, Any]:
-    """Run all 4 local vision-science & optics engines on a single rendered beat frame."""
+    """Run all 4 local vision-science & optics engines (plus optional composition gates) on a beat frame."""
     if not frame_path.exists():
         raise FileNotFoundError(f"Rendered frame not found: {frame_path}")
 
@@ -1276,6 +1305,64 @@ def analyze_beat(
         }
 
     repairs = build_repairs(att, dual, proj, cvd)
+
+    composition_payload: dict[str, Any] | None = None
+    if with_composition:
+        sil_mod, liu_mod = _load_composition_modules()
+        sil_metrics, _ = sil_mod.analyze_frame_array(orig_u8)
+        liu_raw = liu_mod.analyze_frame_array(orig_u8, source_name=str(frame_path))
+        liu_metrics = liu_mod.strip_private(liu_raw)
+        composition_payload = {
+            "silhouette": sil_metrics,
+            "liubai": liu_metrics,
+        }
+        if sil_metrics["verdict"] == "FAIL":
+            repairs.append(
+                {
+                    "gate": "silhouette",
+                    "issue": (
+                        f"Silhouette staging FAIL ({sil_metrics['stagingScore']}/100): "
+                        + "; ".join(sil_metrics.get("issues", [])[:2])
+                    ),
+                    "repair": (
+                        sil_metrics["repairs"][0]
+                        if sil_metrics.get("repairs")
+                        else "Simplify foreground silhouettes and restore clean figure-ground margins."
+                    ),
+                }
+            )
+        elif sil_metrics["verdict"] == "WARN":
+            repairs.append(
+                {
+                    "gate": "silhouette",
+                    "severity": "warn",
+                    "issue": f"Silhouette staging WARN ({sil_metrics['stagingScore']}/100)",
+                    "repair": (
+                        sil_metrics["repairs"][0]
+                        if sil_metrics.get("repairs")
+                        else "Tighten focal mass hierarchy to clear the silhouette staging gate."
+                    ),
+                }
+            )
+
+        if liu_metrics["visualQuietGrade"] in ("CROWDED", "BARREN"):
+            repairs.append(
+                {
+                    "gate": "liubai",
+                    "issue": (
+                        f"Liúbái spatial gate {liu_metrics['visualQuietGrade']} "
+                        f"(void={liu_metrics['largestContiguousVoidRatio'] * 100:.1f}%, "
+                        f"open={liu_metrics['openCanvasRatio'] * 100:.1f}%, "
+                        f"score={liu_metrics['liubaiScore']}/100)"
+                    ),
+                    "repair": (
+                        liu_metrics["hints"][0]
+                        if liu_metrics.get("hints")
+                        else "Rebalance negative space into one unified breathing field with a grounded anchor."
+                    ),
+                }
+            )
+
     hard_repairs = [r for r in repairs if r.get("severity") != "warn"]
 
     failures: list[str] = [r["issue"] for r in hard_repairs]
@@ -1316,6 +1403,9 @@ def analyze_beat(
         "warnings": warnings,
         "repairs": repairs,
     }
+
+    if composition_payload is not None:
+        record["composition"] = composition_payload
 
     if include_atlas_images and sal_overlay is not None:
         record["_atlas_images"] = {
@@ -1362,7 +1452,7 @@ def summarize_deck(results: list[dict[str, Any]]) -> dict[str, Any]:
     min_cvd_de = round(min(cvd_des), 1) if cvd_des else None
     passing_beats = sum(1 for r in results if r["room_physics_pass"])
 
-    return {
+    summary: dict[str, Any] = {
         "beat_count": len(results),
         "passing_beats": passing_beats,
         "failing_beats": len(results) - passing_beats,
@@ -1378,6 +1468,26 @@ def summarize_deck(results: list[dict[str, Any]]) -> dict[str, Any]:
         "cvd_failures": cvd_fails,
         "worst_cvd_delta_e": min_cvd_de,
     }
+
+    comp_rows = [r["composition"] for r in results if "composition" in r]
+    if comp_rows:
+        summary["composition"] = {
+            "silhouette_failures": sum(1 for c in comp_rows if c["silhouette"]["verdict"] == "FAIL"),
+            "liubai_failures": sum(
+                1 for c in comp_rows if c["liubai"]["visualQuietGrade"] in ("CROWDED", "BARREN")
+            ),
+            "mean_silhouette_score": round(
+                float(np.mean([c["silhouette"]["stagingScore"] for c in comp_rows])), 1
+            ),
+            "mean_liubai_score": round(
+                float(np.mean([c["liubai"]["liubaiScore"] for c in comp_rows])), 1
+            ),
+            "mean_contiguous_void_ratio": round(
+                float(np.mean([c["liubai"]["largestContiguousVoidRatio"] for c in comp_rows])), 4
+            ),
+        }
+
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -2016,13 +2126,22 @@ def format_terminal_summary(report: dict[str, Any], verbose: bool = False) -> st
     label = report.get("story_title") or report.get("take") or report.get("title") or "deck"
     lines: list[str] = []
 
+    comp_suffix = ""
+    if s.get("composition"):
+        cs = s["composition"]
+        comp_suffix = (
+            f" · Sil {cs['mean_silhouette_score']}/100 ({cs['silhouette_failures']} fails) · "
+            f"Liúbái {cs['mean_liubai_score']}/100 (void {cs['mean_contiguous_void_ratio'] * 100:.1f}%, "
+            f"{cs['liubai_failures']} fails)"
+        )
+
     if s["all_passed"] and not verbose:
         lines.append(
             f"[eye-physics] PASS ({s['passing_beats']}/{s['beat_count']} beats) · {label} | "
             f"Fix#1 {int(round(s['fixation_1_hit_rate'] * 100))}% · "
             f"CLI {s['mean_cognitive_load_index']}/100 · "
             f"15m Proj {s['mean_projector_15m_legibility']}/100 · "
-            f"CVD fails 0"
+            f"CVD fails 0{comp_suffix}"
         )
         warn_beats = [b for b in report["beats"] if b.get("warnings")]
         for b in warn_beats:
@@ -2035,7 +2154,7 @@ def format_terminal_summary(report: dict[str, Any], verbose: bool = False) -> st
         f"Fix#1 {int(round(s['fixation_1_hit_rate'] * 100))}% · "
         f"CLI {s['mean_cognitive_load_index']}/100 ({s['split_attention_collisions']} collisions) · "
         f"15m Proj {s['mean_projector_15m_legibility']}/100 ({s['projector_15m_failures']} fails) · "
-        f"CVD fails {s['cvd_failures']}"
+        f"CVD fails {s['cvd_failures']}{comp_suffix}"
     )
 
     for r in report["beats"]:
@@ -2106,6 +2225,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional directory to write standalone saliency, 15m projector, and CVD PNG overlays",
     )
     p.add_argument(
+        "--with-composition",
+        action="store_true",
+        help="Also run internal Silhouette Staging and Liúbái negative-space composition gates per beat",
+    )
+    p.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-beat metrics even for passing beats",
@@ -2150,6 +2274,7 @@ def main(argv: list[str] | None = None) -> int:
                 beat,
                 out_overlays,
                 include_atlas_images=include_atlas,
+                with_composition=args.with_composition,
             )
         )
         meta_header = {
@@ -2181,6 +2306,7 @@ def main(argv: list[str] | None = None) -> int:
                     beat,
                     out_overlays,
                     include_atlas_images=include_atlas,
+                    with_composition=args.with_composition,
                 )
             )
 

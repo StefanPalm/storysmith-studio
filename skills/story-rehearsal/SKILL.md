@@ -33,6 +33,16 @@ For local visual-attention, cognitive-load, and room-optics verification of rend
 
 `rehearsal/eye-physics.py` uses progressive disclosure by default—staying quiet on pass and surfacing only tripped gates and targeted repairs when a beat fails first-800ms focal attention (`focalHitRank` / `focal_dominance_margin`), Dual-Channel Cognitive Load Index (`CLI > 60`), 15m bright-room projector glare (`projected WCAG < 2.2:1` or `< 22px` font), or Deuteranopia/Protanopia CVD separation (`ΔE < 18`). Pass `--atlas build/NAME/atlas.html` only when the speaker wants to visually inspect saliency, projector glare, and CVD side by side.
 
+For **internal backstage composition QA** before delivering slides or frames to a speaker, you can also run the two composition gates standalone or together via `--with-composition`:
+
+    npm run rehearsal:silhouette -- --dir build/NAME/frames
+    npm run rehearsal:liubai -- --dir build/NAME/frames
+    npm run rehearsal:physics -- --manifest build/NAME/physics-manifest.json --with-composition
+
+- **Silhouette Staging (`rehearsal/silhouette-check.py`)** catches visual clutter, merged/overlapping foreground blobs, edge crowding, and low-luminance text trapped inside saturated fills by collapsing the frame to pure figure-ground geometry (2.5% perimeter ground fit + `rx=2, ry=1` kerning coalescing).
+- **Liúbái Negative-Space (`rehearsal/liubai-metric.py`)** separates true unified breathing space (`largestContiguousVoidRatio`) from fragmented boxed-card clutter and flags anchorless `BARREN` slides (thin text with no tonal focal mass).
+- **Keep diagnostic plates backstage:** Both scripts print a concise summary + machine-readable JSON verdict by default and write zero visual files. Never show pure-B&W silhouette plates (`--save-silhouettes`) or void atlases (`--atlas`) to the speaker unless they explicitly ask to inspect them—translate tripped gates into plain staging edits instead.
+
 ## Give feedback
 
 Lead with one specific strength the speaker should keep. Cite a short excerpt and its timestamp. Find the smallest useful change in a single moment. Tie it to the desired audience effect. Offer a concrete experiment and a small range to replay. Example: “At 0:09 the driver changes everything. Try leaving one breath before you ask for another vote.” If evidence is insufficient, say so and offer a practice prompt instead.

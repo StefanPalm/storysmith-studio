@@ -40,17 +40,26 @@ Inspect every frame at full size, then read `story.json` (`spoken` and `visual`)
    - Do consecutive frames vary their spatial composition for narrative reason instead of repeating one template?
    - Does the final frame visually answer or resolve the opening frame?
 
-## 2.5 Cognitive Load & Room-Physics Gate (Optional Local Pre-Pass)
+## 2.5 Internal Backstage QA Gates: Room-Physics, Silhouette Staging & Liúbái
 
-Before or alongside your visual review, frames can be checked locally with zero cloud uploads via:
+Before or alongside your visual review, frames can be checked locally backstage with zero cloud uploads via:
 
 ```sh
-npm run rehearsal:physics -- --manifest build/NAME/physics-manifest.json
+npm run rehearsal:physics -- --manifest build/NAME/physics-manifest.json --with-composition
 ```
 
-`rehearsal/eye-physics.py` runs four local vision-science and optics gates per beat: first-800ms visual saliency & `focal_dominance_margin` (catches equal-box ties and secondary-card hijacks), dual-channel split-attention **Cognitive Load Index (CLI)**, 15m bright-room projector glare & Optical MTF legibility, and Viénot/Brettel Deuteranopia/Protanopia CVD series separation (ΔE).
+Or run the two internal composition gates standalone on any frame or frames directory:
 
-**Progressive disclosure:** Stay quiet when all gates pass (no extra visual clutter or heatmap noise). When one or more beats trip a gate, treat the reported failures as objective measured evidence in your **Faults** list—surface only the failing beat(s) and their targeted cognitive-load, contrast, or CVD repairs. Pass `--atlas build/NAME/atlas.html` only when you want opt-in interactive inspection (`Original | Saliency + Fixations | 15m Projector Glare | Deuteranopia CVD`).
+```sh
+npm run rehearsal:silhouette -- --dir build/NAME/frames
+npm run rehearsal:liubai -- --dir build/NAME/frames
+```
+
+- **Room-Physics (`rehearsal/eye-physics.py`):** Four local vision-science and optics gates per beat—first-800ms visual saliency & `focal_dominance_margin` (catches equal-box ties and secondary-card hijacks), dual-channel split-attention **Cognitive Load Index (CLI)**, 15m bright-room projector glare & Optical MTF legibility, and Viénot/Brettel Deuteranopia/Protanopia CVD series separation (ΔE).
+- **Silhouette Staging (`rehearsal/silhouette-check.py`):** Internal pure figure-ground silhouette check (2.5% perimeter ground fit + `rx=2, ry=1` kerning coalescing) that strips color and copy away to expose excessive content density, merged/overlapping foreground blobs, edge-margin crowding, and low-luminance text trapped inside saturated fills.
+- **Liúbái Negative-Space Balance (`rehearsal/liubai-metric.py`):** Internal CIE L\*a\*b\* spatial quietness check using `largestContiguousVoidRatio` to distinguish true unified breathing space from fragmented boxed-card clutter (which fools raw open-pixel counts), plus a `BARREN` guard that flags anchorless slides with thin text and no tonal focal mass.
+
+**Backstage progressive disclosure:** Treat Silhouette Staging and Liúbái as **internal backstage QA lenses**, never exposed to end-users by default. Stay quiet when all gates pass (default runs print only a concise summary + JSON verdict and write zero image files). When one or more beats trip a gate, cite the tripped metrics as objective evidence in your **Faults** list and translate them into concrete layout repairs—only generate pure-B&W silhouette plates (`--save-silhouettes`) or visual atlases (`--atlas`) if the author explicitly asks to inspect them.
 
 ## 3. Report format
 
