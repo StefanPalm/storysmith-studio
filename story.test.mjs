@@ -58,6 +58,8 @@ import {
   runSelfTest as runCinemaCutSelfTest,
 } from "./production/kit/cinema-cut.mjs";
 import {
+  CALM_NARRATION_LIMITS,
+  MOVEMENTS,
   MA_SILENCE_LIMITS,
   ROOM_TONE_FLOOR_DBFS,
   DEFAULT_MA_BUDGET,
@@ -65,6 +67,7 @@ import {
   auditMaSilence,
   auditMaBudget,
   auditVariety,
+  auditNarrationPacing,
   parseArgs as parseJoHaKyuArgs,
   buildSelfTestStory as buildJoHaKyuSelfTestStory,
   runSelfTest as runJoHaKyuSelfTest,
@@ -3793,7 +3796,115 @@ test("johakyu-pacing.mjs: self-test, Jo-Ha-Kyū curves, visual/audio-only Ma cei
   });
   assert(visual.movementShares.JO >= 0.2 && visual.movementShares.JO <= 0.35);
   assert(visual.movementShares.HA >= 0.4);
-  assert(visual.pacingSummary.avgWpmByMovement.HA > visual.pacingSummary.avgWpmByMovement.JO + 15);
+  assert(visual.pacingSummary.haAccelerationRatio >= 1.05 && visual.pacingSummary.haAccelerationRatio <= 1.15);
+  assert(visual.pacingSummary.avgWpmByMovement.HA > visual.pacingSummary.avgWpmByMovement.JO);
+
+  // Calm Kokoro speed ceiling (<= 0.90), natural sentence gaps (>= 0.26s), non-zero pauses (>= 0.35s)
+  assert.deepEqual(MOVEMENTS.JO.speedRange, [0.78, 0.82]);
+  assert.deepEqual(MOVEMENTS.HA.speedRange, [0.83, 0.88]);
+  assert.deepEqual(MOVEMENTS.KYU.speedRange, [0.78, 0.83]);
+  assert(visual.beats.every((b) => b.speed >= 0.78 && b.speed <= CALM_NARRATION_LIMITS.defaultMaxSpeed));
+  assert(visual.beats.every((b) => b.gap >= CALM_NARRATION_LIMITS.minSentenceGapSec));
+  assert(visual.beats.every((b) => b.pause >= CALM_NARRATION_LIMITS.minInterBeatPauseSec));
+  assert(visual.voiceReadyStory.beats.every((b) => b.speed >= 0.78 && b.speed <= CALM_NARRATION_LIMITS.defaultMaxSpeed));
+  assert(visual.voiceReadyStory.beats.every((b) => b.gap >= CALM_NARRATION_LIMITS.minSentenceGapSec));
+  assert(visual.voiceReadyStory.beats.every((b) => b.pause >= CALM_NARRATION_LIMITS.minInterBeatPauseSec));
+  assert.equal(visual.narrationAudit.passed, true);
+
+  // role: "breath" (and "quiet"/"dialogue"/"pivot") inside HA decelerates cleanly instead of rushing
+  const breathStory = {
+    ...story,
+    beats: [
+      ...story.beats.slice(0, 3),
+      {
+        id: "b3b-ha-breath",
+        role: "breath",
+        spoken: "Pause for a beat and listen to what the room actually noticed.",
+      },
+      {
+        id: "b3c-ha-dialogue",
+        role: "dialogue",
+        spoken: "Why are we still looking at the deploy log?",
+      },
+      ...story.beats.slice(3),
+    ],
+  };
+  const breathCompiled = compileJoHaKyuTimeline(breathStory, null, {
+    mode: "johakyu",
+    medium: "visual",
+    maDurationSec: 1.45,
+  });
+  const haBreath = breathCompiled.beats.find((b) => b.id === "b3b-ha-breath");
+  const haDialogue = breathCompiled.beats.find((b) => b.id === "b3c-ha-dialogue");
+  assert(haBreath && haBreath.movement === "HA");
+  assert(haBreath.speed >= 0.79 && haBreath.speed <= 0.82);
+  assert(haBreath.gap >= 0.38);
+  assert(haBreath.pause >= 0.45);
+  assert(haDialogue && haDialogue.movement === "HA");
+  assert(haDialogue.speed >= 0.79 && haDialogue.speed <= 0.82);
+  assert(haDialogue.gap >= 0.38);
+  assert(haDialogue.pause >= 0.45);
+
+  // Rushed-narration guardrail catches over-sped (> 0.92), crushed-gap (< 0.22s), zero pause, and > 165 WPM
+  const rushedDirect = auditNarrationPacing([
+    { id: "rushed-speed", speed: 1.05, gap: 0.32, pause: 0.45, realizedWpm: 150 },
+    { id: "crushed-gap", speed: 0.84, gap: 0.08, pause: 0.45, realizedWpm: 145 },
+    { id: "zero-pause", speed: 0.84, gap: 0.32, pause: 0, realizedWpm: 145 },
+    { id: "auctioneer-wpm", speed: 0.88, gap: 0.3, pause: 0.4, realizedWpm: 182 },
+  ]);
+  assert.equal(rushedDirect.passed, false);
+  assert(rushedDirect.violations.some((v) => v.code === "RUSHED_SPEECH_SPEED" && v.beatId === "rushed-speed"));
+  assert(rushedDirect.violations.some((v) => v.code === "CRUSHED_SENTENCE_GAP" && v.beatId === "crushed-gap"));
+  assert(rushedDirect.violations.some((v) => v.code === "ZERO_INTER_BEAT_PAUSE" && v.beatId === "zero-pause"));
+  assert(rushedDirect.violations.some((v) => v.code === "RUSHED_MEASURED_WPM" && v.beatId === "auctioneer-wpm"));
+
+  // Explicit rushed overrides in story JSON fail compileJoHaKyuTimeline narrationAudit and --strict CLI
+  const rushedStory = {
+    ...story,
+    beats: story.beats.map((b, idx) => (idx === 2 ? { ...b, speed: 1.08, gap: 0.06 } : b)),
+  };
+  const rushedCompiled = compileJoHaKyuTimeline(rushedStory, null, { mode: "johakyu" });
+  assert.equal(rushedCompiled.narrationAudit.passed, false);
+  assert(rushedCompiled.narrationAudit.violations.some((v) => v.code === "RUSHED_SPEECH_SPEED"));
+  assert(rushedCompiled.narrationAudit.violations.some((v) => v.code === "CRUSHED_SENTENCE_GAP"));
+
+  // Measured WPM > 165 in timing.json is flagged by narrationAudit and rejected by --strict CLI
+  const rushedTiming = story.beats.map((b, idx) => {
+    const start = idx * 4;
+    // Beat 2 has 15 words; 4.2s speech = 214 WPM (> 165 WPM ceiling)
+    const speechDur = idx === 2 ? 4.2 : 6.0;
+    const pause = idx === 4 ? 1.45 : 0.5;
+    return {
+      id: b.id,
+      start,
+      seconds: speechDur + pause,
+      sentences: [{ text: b.spoken, start, end: start + speechDur }],
+    };
+  });
+  const rushedTimingCompiled = compileJoHaKyuTimeline(story, rushedTiming, { mode: "johakyu" });
+  assert.equal(rushedTimingCompiled.narrationAudit.passed, false);
+  assert(
+    rushedTimingCompiled.narrationAudit.violations.some(
+      (v) => v.code === "RUSHED_MEASURED_WPM" && v.beatId === "b3-ha-rush",
+    ),
+  );
+
+  const tmpStrict = fs.mkdtempSync(path.join(os.tmpdir(), "storysmith-johakyu-strict-"));
+  try {
+    const rushedPlanPath = path.join(tmpStrict, "rushed-story.json");
+    fs.writeFileSync(rushedPlanPath, JSON.stringify(rushedStory, null, 2));
+    assert.throws(
+      () =>
+        execFileSync("node", ["production/kit/johakyu-pacing.mjs", "--plan", rushedPlanPath, "--strict"], {
+          encoding: "utf8",
+          stdio: "pipe",
+        }),
+      /Strict pacing audit failed/,
+    );
+  } finally {
+    fs.rmSync(tmpStrict, { recursive: true, force: true });
+  }
+
   assert(visual.maEvent.durationSec >= MA_SILENCE_LIMITS.visual.minSec);
   assert(visual.maEvent.durationSec <= MA_SILENCE_LIMITS.visual.maxSec);
   assert.equal(visual.maEvent.visualDrift.required, true);
